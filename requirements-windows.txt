@@ -1,0 +1,9 @@
+# Required local Python packages for the existing engine and narration workflow.
+faster-whisper>=1.0,<2
+Pillow>=10.1
+numpy>=1.24
+jsonschema>=4.20
+
+# Optional engine features are intentionally not installed by default:
+# opencv-python-headless (face detection; requires a YuNet model file)
+# rembg[cpu,cli] (figure cut-out; downloads a separate model)

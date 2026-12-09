@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reels-fabric.local/schemas/job.schema.json",
+  "title": "Reels Fabric job",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "mode", "language", "style", "input", "editing", "output", "approval_mode", "allow_external_services"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+    "mode": {"const": "voiceover"},
+    "language": {"type": "string", "minLength": 2},
+    "style": {"enum": ["premium", "dynamic", "advertising"]},
+    "brand": {"type": ["string", "null"]},
+    "input": {
+      "type": "object", "additionalProperties": false,
+      "required": ["videos", "voiceover", "music", "logo", "images"],
+      "properties": {
+        "videos": {"type": "array", "items": {"type": "string"}},
+        "voiceover": {"type": "string"}, "music": {"type": ["string", "null"]},
+        "logo": {"type": ["string", "null"]}, "images": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "editing": {"type": "object", "additionalProperties": {"type": "boolean"}},
+    "output": {
+      "type": "object", "required": ["width", "height", "fps", "filename"],
+      "properties": {"width": {"const": 1080}, "height": {"const": 1920}, "fps": {"type": "number", "exclusiveMinimum": 0}, "filename": {"type": "string", "pattern": "^[^/\\\\]+\\.mp4$"}}
+    },
+    "approval_mode": {"enum": ["manual", "auto"]},
+    "allow_external_services": {"type": "boolean"}
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "workspace": "./workspace",
+  "remotion_project": "./runtime/remotion",
+  "brands_directory": "./workspace/brands",
+  "assets_directory": "./workspace/assets",
+  "transcription": {
+    "provider": "faster-whisper",
+    "model": "small",
+    "compute_type": "int8",
+    "language": "auto"
+  },
+  "render": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30,
+    "codec": "h264",
+    "concurrency": 2,
+    "audio_codec": "aac",
+    "target_lufs": -14
+  },
+  "workflow": {
+    "approval_mode": "manual",
+    "allow_external_services": false,
+    "preserve_source_files": true
+  }
+}

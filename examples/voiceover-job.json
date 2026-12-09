@@ -1,0 +1,12 @@
+{
+  "id": "demo-001",
+  "mode": "voiceover",
+  "language": "ru",
+  "style": "dynamic",
+  "brand": null,
+  "input": {"videos": ["input/video.mp4"], "voiceover": "input/voice.mp3", "music": null, "logo": null, "images": []},
+  "editing": {"semantic_sync": true, "mute_source_audio": true, "preserve_narration": true, "subtitles": true, "animated_subtitles": true, "transitions": true, "virtual_camera": true, "motion_graphics": true},
+  "output": {"width": 1080, "height": 1920, "fps": 30, "filename": "final.mp4"},
+  "approval_mode": "manual",
+  "allow_external_services": false
+}
