@@ -84,8 +84,31 @@ function Assert-NativeSuccess($Result, [string]$Label) {
 
 $nodeCmd = Require-Command "node.exe"
 $npmCmd = Require-Command "npm.cmd"
-$ffmpegCmd = Get-Command "ffmpeg.exe" -ErrorAction SilentlyContinue
-$ffprobeCmd = Get-Command "ffprobe.exe" -ErrorAction SilentlyContinue
+$toolsDir = Join-Path $PSScriptRoot "runtime\tools"
+$ffmpegDir = Join-Path $toolsDir "ffmpeg\bin"
+$ffmpegExe = Join-Path $ffmpegDir "ffmpeg.exe"
+$ffprobeExe = Join-Path $ffmpegDir "ffprobe.exe"
+New-Item -ItemType Directory -Force -Path $toolsDir | Out-Null
+if (-not ((Test-Path -LiteralPath $ffmpegExe) -and (Test-Path -LiteralPath $ffprobeExe))) {
+    $archive = Join-Path $toolsDir "ffmpeg-release-essentials.zip"
+    $extract = Join-Path $toolsDir "_ffmpeg-extract"
+    Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $archive
+    Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+    $bin = Get-ChildItem -LiteralPath $extract -Directory | ForEach-Object { Join-Path $_.FullName "bin" } |
+        Where-Object { (Test-Path (Join-Path $_ "ffmpeg.exe")) -and (Test-Path (Join-Path $_ "ffprobe.exe")) } |
+        Select-Object -First 1
+    if (-not $bin) { throw "Загруженный архив FFmpeg не содержит ffmpeg.exe и ffprobe.exe" }
+    New-Item -ItemType Directory -Force -Path $ffmpegDir | Out-Null
+    Copy-Item -Path (Join-Path $bin "*") -Destination $ffmpegDir -Recurse -Force
+    Remove-Item -LiteralPath $extract -Recurse -Force
+    Remove-Item -LiteralPath $archive -Force
+}
+# This affects setup and its child processes only; it does not modify the machine/user PATH.
+$env:PATH = $ffmpegDir + [IO.Path]::PathSeparator + $env:PATH
+$env:FFMPEG_BINARY = $ffmpegExe
+$env:FFPROBE_BINARY = $ffprobeExe
+Check-Version $ffmpegExe @("-version") ([version]"5.1.0") "FFmpeg"
+Check-Version $ffprobeExe @("-version") ([version]"5.1.0") "FFprobe"
 Check-Version $nodeCmd @("--version") ([version]"18.0.0") "Node.js"
 Check-Version $npmCmd @("--version") ([version]"9.0.0") "npm"
 
@@ -123,8 +146,14 @@ Write-Host "OK: локальная .venv использует Python $pythonVers
 
 $result = Invoke-Native $venvPython @("-m", "pip", "install", "--upgrade", "pip")
 Assert-NativeSuccess $result "Обновление pip в .venv"
-$result = Invoke-Native $venvPython @("-m", "pip", "install", "-r", "requirements-windows.txt")
+$result = Invoke-Native $venvPython @("-m", "pip", "install", "-r", "requirements.txt")
 Assert-NativeSuccess $result "Установка Python-зависимостей в .venv"
+$result = Invoke-Python @($venvPython) @("-c", "import faster_whisper, PIL, numpy, psutil, jsonschema; print('Импорты faster_whisper, PIL, numpy, psutil, jsonschema: OK')")
+Assert-NativeSuccess $result "Проверка Python-зависимостей"
+$result.Output | ForEach-Object { Write-Host $_ }
+$result = Invoke-Python @($venvPython) @("-c", "from faster_whisper import download_model; print(download_model('small'))")
+Assert-NativeSuccess $result "Загрузка модели faster-whisper small для CPU"
+$result.Output | ForEach-Object { Write-Host $_ }
 
 foreach ($dir in @("workspace", "workspace/jobs", "workspace/brands", "workspace/assets", "runtime", "config")) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -132,6 +161,13 @@ foreach ($dir in @("workspace", "workspace/jobs", "workspace/brands", "workspace
 if (-not (Test-Path -LiteralPath "config/reels-fabric.json")) {
     Copy-Item -LiteralPath "config/reels-fabric.example.json" -Destination "config/reels-fabric.json"
 }
+$fabricConfigPath = Join-Path $PSScriptRoot "config\reels-fabric.json"
+$fabricConfig = Get-Content -LiteralPath $fabricConfigPath -Raw | ConvertFrom-Json
+$fabricConfig.transcription.provider = "faster-whisper"
+$fabricConfig.transcription.model = "small"
+$fabricConfig.transcription.device = "cpu"
+$fabricConfig.transcription.compute_type = "int8"
+$fabricConfig | ConvertTo-Json -Depth 32 | Set-Content -LiteralPath $fabricConfigPath -Encoding utf8
 
 $kit = Join-Path $PSScriptRoot "plugins\it-reelsmaker\skills\it-reelsmaker\scripts\kit.py"
 $remotion = Join-Path $PSScriptRoot "runtime\remotion"
@@ -140,14 +176,19 @@ if (-not (Test-Path -LiteralPath (Join-Path $remotion "package.json"))) {
     Assert-NativeSuccess $result "Создание Remotion-проекта через kit.py new"
     $result.Output | ForEach-Object { Write-Host $_ }
 }
-if (-not (Test-Path -LiteralPath (Join-Path $remotion "node_modules"))) {
-    Push-Location $remotion
-    try {
-        $result = Invoke-Native $npmCmd @("install")
-        Assert-NativeSuccess $result "Установка локальных npm-зависимостей Remotion"
-        $result.Output | ForEach-Object { Write-Host $_ }
-    } finally { Pop-Location }
-}
+# Always run npm install once: this also repairs an interrupted or incomplete node_modules folder.
+Push-Location $remotion
+try {
+    $result = Invoke-Native $npmCmd @("install")
+    Assert-NativeSuccess $result "Проверка/установка закреплённых npm-зависимостей Remotion"
+    $result.Output | ForEach-Object { Write-Host $_ }
+} finally { Pop-Location }
+Push-Location $remotion
+try {
+    $result = Invoke-Native $npmCmd @("run", "typecheck")
+    Assert-NativeSuccess $result "Проверка совместимости и типов Remotion/Node.js"
+    $result.Output | ForEach-Object { Write-Host $_ }
+} finally { Pop-Location }
 Push-Location $remotion
 try {
     $remotionCmd = Join-Path $remotion "node_modules\.bin\remotion.cmd"

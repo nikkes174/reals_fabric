@@ -5,5 +5,8 @@
  "transcription_model": "small",
  "transcription_compute": "int8",
  "transcription_device": "cpu",
- "render_fps": 30
+ "render_fps": 30,
+ "doctor_ok": {
+  "version": "1.40.2"
+ }
 }

@@ -12,6 +12,13 @@ from .config import ROOT, engine_settings, load_config
 from .jobs import engine_edit, job_dir, read_job, set_status, stage_inputs
 
 SCRIPTS = ROOT / "plugins" / "it-reelsmaker" / "skills" / "it-reelsmaker" / "scripts"
+LOCAL_FFMPEG_BIN = ROOT / "runtime" / "tools" / "ffmpeg" / "bin"
+if LOCAL_FFMPEG_BIN.is_dir():
+    # Child processes (including legacy scripts, ffprobe calls, and npm-launched
+    # render helpers) inherit this process-local PATH without changing Windows PATH.
+    os.environ["PATH"] = str(LOCAL_FFMPEG_BIN) + os.pathsep + os.environ.get("PATH", "")
+    os.environ.setdefault("FFMPEG_BINARY", str(LOCAL_FFMPEG_BIN / "ffmpeg.exe"))
+    os.environ.setdefault("FFPROBE_BINARY", str(LOCAL_FFMPEG_BIN / "ffprobe.exe"))
 _ACTIVE: dict[str, subprocess.Popen] = {}
 _ACTIVE_LOCK = threading.Lock()
 

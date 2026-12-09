@@ -9,6 +9,13 @@ import contextlib, importlib, json, math, os, re, shutil, subprocess, sys, tempf
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
+# The adapter keeps FFmpeg private to this checkout. Add it before any tool lookup so
+# legacy scripts and the subprocesses they spawn all inherit the same local binaries.
+_LOCAL_FFMPEG_BIN = SKILL.parents[3] / "runtime" / "tools" / "ffmpeg" / "bin"
+if _LOCAL_FFMPEG_BIN.is_dir():
+    os.environ["PATH"] = str(_LOCAL_FFMPEG_BIN) + os.pathsep + os.environ.get("PATH", "")
+    os.environ.setdefault("FFMPEG_BINARY", str(_LOCAL_FFMPEG_BIN / "ffmpeg.exe"))
+    os.environ.setdefault("FFPROBE_BINARY", str(_LOCAL_FFMPEG_BIN / "ffprobe.exe"))
 DEFAULTS_FILE = SKILL / "assets" / "reel-defaults.json"
 # A personal copy of the skill can keep its own defaults next to the shared ones (deep-merged on top);
 # the published plugin has no such file.

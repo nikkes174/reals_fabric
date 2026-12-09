@@ -6,6 +6,7 @@
   "transcription": {
     "provider": "faster-whisper",
     "model": "small",
+    "device": "cpu",
     "compute_type": "int8",
     "language": "auto"
   },

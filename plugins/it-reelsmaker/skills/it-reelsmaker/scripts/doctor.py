@@ -35,6 +35,7 @@ INSTALL = {
     "face-model": f"download face_detection_yunet_2023mar.onnx ({script_cmd('faces.py')} --help says where) and set "
                   "face_model in it-reelsmaker.json",
 }
+WHISPER_MODEL = "small"
 
 rows = []
 
@@ -70,7 +71,8 @@ def check_ffmpeg():
     ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
     m = re.search(r"ffmpeg version (\S+)", out(["ffmpeg", "-hide_banner", "-version"])) if ff else None
     add("ffmpeg", "required", ff, m.group(1) if m else "", INSTALL["ffmpeg"])
-    add("ffprobe", "required", fp, "", INSTALL["ffmpeg"])
+    pm = re.search(r"ffprobe version (\S+)", out(["ffprobe", "-hide_banner", "-version"])) if fp else None
+    add("ffprobe", "required", fp, pm.group(1) if pm else "", INSTALL["ffmpeg"])
     if not ff:
         return
     enc, flt = out(["ffmpeg", "-hide_banner", "-encoders"]), out(["ffmpeg", "-hide_banner", "-filters"])
@@ -86,25 +88,37 @@ def check_ffmpeg():
 
 
 def check_python_packages():
-    add("Pillow", "recommended", has_module("PIL"), "", INSTALL["pillow"])
-    add("numpy (music.py: music composed in code)", "optional", has_module("numpy"), "", INSTALL["numpy"])
+    add("Pillow", "required", has_module("PIL"), "", INSTALL["pillow"])
+    add("numpy", "required", has_module("numpy"), "", INSTALL["numpy"])
+    add("psutil", "required", has_module("psutil"), "", f"{PY} -m pip install psutil")
+    add("jsonschema", "required", has_module("jsonschema"), "", f"{PY} -m pip install jsonschema")
     add("OpenCV (faces.py; track.py: callouts that follow an object)", "optional", has_module("cv2"), "", INSTALL["opencv"])
     fw = has_module("faster_whisper")
-    # the model itself is not looked up: its download cache belongs to another tool, and the plugin reads no other
-    # tool's folders (1.9.1). transcribe.py loads it from disk only (local_files_only)
-    # and stops when it is missing, so the one-time download command is always shown (PR review)
-    add("faster-whisper (transcribe.py)", "optional", fw,
-        "the model is not checked here; download it once before the first transcript: " + INSTALL["whisper-model"] if fw else "",
-        INSTALL["faster-whisper"] + "; then the model, once: " + INSTALL["whisper-model"])
+    # The model is checked below by loading its local CPU configuration, not by contacting
+    # Hugging Face; transcribe.py deliberately uses local_files_only.
+    add("faster-whisper (transcribe.py)", "required", fw,
+        "package importable" if fw else "",
+        INSTALL["faster-whisper"])
+    model_ok = False
+    model_found = "not installed"
+    if fw:
+        try:
+            from faster_whisper import WhisperModel
+            WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8", local_files_only=True)
+            model_ok, model_found = True, f"{WHISPER_MODEL} (CPU int8, local)"
+        except Exception as exc:
+            model_found = f"{WHISPER_MODEL}: {type(exc).__name__}"
+    add("faster-whisper small model (CPU int8)", "required", model_ok, model_found,
+        f"{PY} -c \"from faster_whisper import download_model; download_model('{WHISPER_MODEL}')\"")
 
 
 def check_node(remotion):
     node = shutil.which("node")
     v = out(["node", "--version"]).strip() if node else ""
     major = int(re.match(r"v(\d+)", v).group(1)) if re.match(r"v(\d+)", v) else 0
-    add("Node.js 18+", "recommended", major >= 18, v, INSTALL["node"])
+    add("Node.js 18+", "required", major >= 18, v, INSTALL["node"])
     if not remotion:
-        add("Remotion project", "recommended", False, "not set", "set remotion_dir in it-reelsmaker.json or give "
+        add("Remotion project", "required", False, "not set", "set remotion_dir in it-reelsmaker.json or give "
             "--remotion; a new one: " + INSTALL["remotion"])
         return
     pkg = Path(remotion) / "package.json"
@@ -114,25 +128,29 @@ def check_node(remotion):
     except (OSError, ValueError):
         deps = {}
     ver = deps.get("remotion")
-    add("Remotion project", "recommended", ver, f"{remotion} (remotion {ver})" if ver else str(remotion),
+    add("Remotion project", "required", bool(ver), f"{remotion} (remotion {ver})" if ver else str(remotion),
         "no remotion in package.json; a new project: " + INSTALL["remotion"])
     if not ver:
         return
     odd = {k: v for k, v in deps.items() if k.startswith("@remotion/") and v.lstrip("^~") != ver.lstrip("^~")}
-    add("@remotion packages = remotion version", "recommended", not odd and not ver.startswith(("^", "~")),
+    add("@remotion packages = remotion version", "required", not odd and not ver.startswith(("^", "~")),
         ", ".join(f"{k} {v}" for k, v in odd.items()) or ver,
         f"set every @remotion package to exactly {ver.lstrip('^~')}: npm install --save-exact remotion@{ver.lstrip('^~')} "
         f"@remotion/cli@{ver.lstrip('^~')} ...")
     ship = remotion_version(STARTER / "package.json")
     if ship:
-        add(f"Remotion {ship}+ (the kit is checked with it)", "recommended", not newer(ship, ver.lstrip("^~=v ")),
+        add(f"Remotion {ship}+ (the kit is checked with it)", "required", not newer(ship, ver.lstrip("^~=v ")),
             ver, remotion_fix(ship))
-    add("node_modules installed", "recommended", (Path(remotion) / "node_modules" / "remotion").is_dir(), "",
+    add("node_modules installed", "required", (Path(remotion) / "node_modules" / "remotion").is_dir(), "",
         f"cd {remotion} && npm install")
+    browser = next((p for p in (Path(remotion) / "node_modules" / ".remotion").glob(
+        "chrome-headless-shell/**/chrome-headless-shell.exe") if p.is_file()), None)
+    add("Remotion headless browser", "required", browser is not None, str(browser) if browser else "not installed",
+        f"cd {remotion} && npx remotion browser ensure --browser=chrome")
     have, ship = kit_version(Path(remotion) / "src"), kit_version(KIT)
     # a kit newer than the plugin's: kit.py update refuses to roll it back, so the advice is the plugin's update
     # (review 2026-11-17 #35: doctor sent the person to the command that says no)
-    add("ReelKit in the project", "recommended", have == ship, f"kit {have or 'not found'}, plugin {ship}",
+    add("ReelKit in the project", "required", have == ship, f"kit {have or 'not found'}, plugin {ship}",
         "update the it-reelsmaker plugin: the project's kit is newer than the plugin's, kit.py update would roll it back"
         if have and newer(have, ship) else
         f"{script_cmd('kit.py')} update --remotion \"{Path(remotion).resolve()}\" (replaced files are backed up first)")

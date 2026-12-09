@@ -1,0 +1,6 @@
+# Local Python dependencies for the Reels Fabric engine and CPU transcription.
+faster-whisper>=1.0,<2
+Pillow>=10.1
+numpy>=1.24
+jsonschema>=4.20
+psutil>=5.9
