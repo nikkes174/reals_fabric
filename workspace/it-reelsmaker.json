@@ -1,12 +1,12 @@
 {
- "project_root": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\workspace",
- "remotion_dir": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\remotion",
- "assets_dir": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\workspace\\assets",
- "transcription_model": "small",
- "transcription_compute": "int8",
- "transcription_device": "cpu",
- "render_fps": 30,
- "doctor_ok": {
-  "version": "1.40.2"
- }
+  "project_root": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\workspace",
+  "remotion_dir": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\remotion",
+  "assets_dir": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\workspace\\assets",
+  "transcription_model": "small",
+  "transcription_compute": "int8",
+  "transcription_device": "cpu",
+  "render_fps": 30,
+  "doctor_ok": {
+    "version": "1.40.2"
+  }
 }

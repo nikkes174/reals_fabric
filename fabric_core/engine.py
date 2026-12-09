@@ -112,7 +112,9 @@ def inspect(job_id: str) -> None:
     core_edit = edit
     set_status(path, "analyzing")
     engine_voice = edit / "sources" / sources["voice"].name
-    script(SCRIPTS / "transcribe.py", ["full", str(edit), str(engine_voice), "--model",
+    # transcribe.py treats bare edit/source arguments as its full mode; passing
+    # an explicit "full" is parsed as another positional "edit" argument.
+    script(SCRIPTS / "transcribe.py", [str(edit), str(engine_voice), "--model",
             cfg["transcription"]["model"], "--compute", cfg["transcription"]["compute_type"]] +
            ([] if cfg["transcription"]["language"] == "auto" else ["--language", cfg["transcription"]["language"]]),
            project, path / "work" / "render.log", path)
@@ -199,8 +201,8 @@ def plan(job_id: str) -> None:
                            "move": "still", "what": "TODO semantic shot", "why": "TODO: replace with a reviewed source excerpt matched to the narration"}
                            for i in range(1, len(original_videos) + 1)]}]
     (edit / "cut.json").write_text(json.dumps(cut, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    style_map = {"premium": ("Marker", "minimal", "calm", "expert-clip"),
-                 "dynamic": ("Marker", "active", "punchy", "entertaining"),
+    style_map = {"premium": ("marker", "minimal", "calm", "expert-clip"),
+                 "dynamic": ("marker", "active", "punchy", "entertaining"),
                  "advertising": ("Brand", "moderate", "feature", "ad")}
     engine_style, intensity, tone, profile = style_map[job["style"]]
     script(SCRIPTS / "reelcfg.py", ["save", str(edit), "--set", f"style={engine_style}", f"intensity={intensity}",
@@ -256,7 +258,8 @@ def render(job_id: str) -> None:
         if not brand_name:
             raise RuntimeError("ReelKit требует настроенный brand. Создайте бренд через brand.py или укажите brand в job.json.")
         script(SCRIPTS / "brand.py", ["stage", brand_name, "--remotion", str(cfg["remotion_project"])], project, log, path)
-        stage_args = ["stage", str(edit), "--remotion", str(cfg["remotion_project"]), "--props"]
+        stage_args = ["stage", str(edit), "--remotion", str(cfg["remotion_project"]),
+                      "--props", str(edit / "reelkit-props.json")]
         script(SCRIPTS / "visual_plan.py", stage_args, project, log, path)
         props = edit / "reelkit-props.json"
         if not props.is_file(): raise RuntimeError("visual_plan stage не создал reelkit-props.json")
