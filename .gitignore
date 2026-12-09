@@ -19,13 +19,7 @@ node_modules/
 .env
 .env.*
 !.env.example
-workspace/jobs/
-workspace/edit/
-workspace/memes/
-workspace/refs/
-workspace/assets/
-workspace/brands/*/assets/
-workspace/brands/*/brand.json
+workspace/
 runtime/
 config/reels-fabric.json
 *.log

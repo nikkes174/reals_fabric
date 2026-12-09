@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import signal
 import shutil
 import subprocess
 import sys
@@ -18,14 +17,31 @@ _ACTIVE_LOCK = threading.Lock()
 
 
 def run(args: list[str], cwd: Path = ROOT, log: Path | None = None, job_path: Path | None = None) -> None:
+    key = str(job_path.resolve()) if job_path else None
+    process_file = job_path / "work" / "process.json" if job_path else None
+    process_identity = None
     try:
         proc = subprocess.Popen(args, cwd=cwd, text=True, encoding="utf-8", errors="replace", stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == "nt" else 0)
-        key = str(job_path.resolve()) if job_path else None
         if key:
             with _ACTIVE_LOCK: _ACTIVE[key] = proc
             (job_path / "work").mkdir(parents=True, exist_ok=True)
-            (job_path / "work" / "process.json").write_text(json.dumps({"pid": proc.pid}), encoding="utf-8")
+            try:
+                import psutil
+            except ImportError as exc:
+                proc.kill()
+                proc.wait()
+                raise RuntimeError("Для безопасной отмены задач установите psutil в локальную .venv") from exc
+            try:
+                created = psutil.Process(proc.pid).create_time()
+            except psutil.Error as exc:
+                proc.kill()
+                proc.wait()
+                raise RuntimeError(f"Не удалось получить время создания процесса: {exc}") from exc
+            process_identity = {"pid": proc.pid, "create_time": created}
+            temp_marker = process_file.with_name(f".{process_file.name}.{proc.pid}.tmp")
+            temp_marker.write_text(json.dumps(process_identity), encoding="utf-8")
+            os.replace(temp_marker, process_file)
         stdout, stderr = proc.communicate()
         result = subprocess.CompletedProcess(args, proc.returncode, stdout, stderr)
     except OSError as exc:
@@ -33,8 +49,10 @@ def run(args: list[str], cwd: Path = ROOT, log: Path | None = None, job_path: Pa
     finally:
         if 'key' in locals() and key:
             with _ACTIVE_LOCK: _ACTIVE.pop(key, None)
-            try: (job_path / "work" / "process.json").unlink()
-            except OSError: pass
+            try:
+                if process_identity and json.loads(process_file.read_text(encoding="utf-8")) == process_identity:
+                    process_file.unlink()
+            except (OSError, ValueError): pass
     if log:
         log.parent.mkdir(parents=True, exist_ok=True)
         with log.open("a", encoding="utf-8") as stream:
@@ -106,8 +124,15 @@ def inspect(job_id: str) -> None:
     for video in (p for p in sources.values() if p.name.startswith("video_")):
         frames = edit / "frames" / video.stem
         frames.mkdir(parents=True, exist_ok=True)
-        ff = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(video), "-vf", "fps=1/3,scale=320:-1",
-                            "-frames:v", "24", str(frames / "%03d.jpg")], capture_output=True, text=True, encoding="utf-8", errors="replace")
+        media_probe = facts.get(next((name for name, media in sources.items() if media == video), ""), {})
+        duration = float(media_probe.get("format", {}).get("duration", 0) or 0)
+        if duration <= 0:
+            print(f"Предупреждение: не определена длительность {video.name}; кадры не извлечены.")
+            continue
+        interval = max(1.0, duration / 24)
+        ff = subprocess.run(["ffmpeg", "-y", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(video),
+                            "-vf", f"fps=1/{interval},scale=320:-1", "-frames:v", "24", str(frames / "%03d.jpg")],
+                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         if ff.returncode: print(f"Предупреждение: кадры для {video.name} не извлечены: {ff.stderr[-500:]}")
         elif frames.exists():
             try:
@@ -120,7 +145,7 @@ def inspect(job_id: str) -> None:
                             im = im.convert("RGB"); im.thumbnail((320, 180))
                             tile = Image.new("RGB", (320, 208), "#111111")
                             tile.paste(im, ((320-im.width)//2, 0))
-                            ImageDraw.Draw(tile).text((8, 184), f"{n * 3}s  {image_path.name}", fill="white")
+                            ImageDraw.Draw(tile).text((8, 184), f"{min(n * interval, duration):.1f}s  {image_path.name}", fill="white")
                             tiles.append(tile)
                     cols = 4; rows = (len(tiles) + cols - 1) // cols
                     sheet = Image.new("RGB", (cols * 320, rows * 208), "#222222")
@@ -264,7 +289,10 @@ def render(job_id: str) -> None:
             elif source.is_file(): shutil.copy2(source, path / "work" / name)
         set_status(path, "completed", output=str(output), duration=media.get("format", {}).get("duration"))
     except Exception as exc:
-        set_status(path, "failed", error=str(exc))
+        status_file = path / "status.json"
+        current = json.loads(status_file.read_text(encoding="utf-8-sig")) if status_file.is_file() else {}
+        if current.get("status") != "cancelled":
+            set_status(path, "failed", error=str(exc))
         raise
 
 
@@ -273,16 +301,37 @@ def cancel(job_id: str) -> None:
     key = str(path.resolve())
     with _ACTIVE_LOCK:
         proc = _ACTIVE.get(key)
-    if proc and proc.poll() is None:
-        try:
-            if os.name == "nt": proc.send_signal(signal.CTRL_BREAK_EVENT)
-            else: proc.terminate()
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
-            proc.wait(timeout=5)
-        set_status(path, "cancelled", pid=proc.pid)
-        print(f"Остановлен процесс задачи PID {proc.pid}")
-        return
-    raise RuntimeError("Активный процесс этой задачи не найден")
+    process_file = path / "work" / "process.json"
+    if not process_file.is_file():
+        raise RuntimeError("Активный процесс этой задачи не найден")
+    try:
+        import psutil
+        marker = json.loads(process_file.read_text(encoding="utf-8"))
+        pid, expected_create_time = int(marker["pid"]), float(marker["create_time"])
+        root = psutil.Process(pid)
+        if abs(root.create_time() - expected_create_time) > 0.01:
+            raise RuntimeError("PID процесса изменился после записи маркера; отмена остановлена для защиты от постороннего процесса")
+        descendants = root.children(recursive=True)
+        # Terminate descendants and root only after matching the recorded process identity.
+        for child in reversed(descendants):
+            try: child.terminate()
+            except psutil.NoSuchProcess: pass
+        try: root.terminate()
+        except psutil.NoSuchProcess: pass
+        _, alive = psutil.wait_procs([*descendants, root], timeout=10)
+        for item in alive:
+            try: item.kill()
+            except psutil.NoSuchProcess: pass
+        psutil.wait_procs(alive, timeout=5)
+        if proc and proc.pid == pid:
+            try: proc.wait(timeout=1)
+            except subprocess.TimeoutExpired: pass
+        set_status(path, "cancelled", pid=pid)
+        print(f"Остановлено дерево процессов задачи PID {pid}")
+    except ImportError as exc:
+        raise RuntimeError("Для безопасной отмены задач установите psutil в локальную .venv") from exc
+    except psutil.NoSuchProcess as exc:
+        try: process_file.unlink()
+        except OSError: pass
+        raise RuntimeError("Процесс задачи уже завершился") from exc
 
