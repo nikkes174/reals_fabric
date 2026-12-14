@@ -4,6 +4,8 @@
 
 This repository also includes the local Reels Fabric Python factory (`fabric.py`). It preserves the existing Remotion workflow and adds the official [HyperFrames](https://github.com/heygen-com/hyperframes) CLI for HTML motion graphics and mixed-engine timelines, plus nine upstream Agent Skills pinned to HyperFrames `v0.10.43`. The local factory does not require Claude Code, Anthropic, HeyGen Cloud, or paid APIs. See the Russian [HyperFrames integration guide](docs/hyperframes.md) and [`README.ru.md`](README.ru.md).
 
+Frame-based projects use sample-accurate 48 kHz audio delays, explicit scene trimming/holds, and declared FFmpeg transition overlaps. Scene caches hash local HTML/CSS/JS dependencies and reject invalid media. Reference analysis writes a local package and an optional ZIP; audio is excluded from ZIPs unless `--include-audio` is passed. Timeline renders produce a technical quality report and contact sheet for visual review. Quick previews and project-scoped cancellation are separate from legacy voiceover jobs.
+
 English · [中文](README.zh-CN.md) · [Русский](plugins/it-reelsmaker/README.ru.md)
 
 **Give Claude Code a raw talking-head take and get back a finished 1080×1920 Reel, Short or TikTok.** Pauses and retakes are cut by the audio, a virtual camera reframes the shot, subtitles are timed word by word, on-brand graphics are drawn in code, no text lands on a face, and the sound is mastered to −14 LUFS. The editing runs on your computer, and nothing is cut before you approve the plan.

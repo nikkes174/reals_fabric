@@ -17,7 +17,7 @@ import * as OpenSans from "@remotion/google-fonts/OpenSans";
 import * as PTSans from "@remotion/google-fonts/PTSans";
 
 // files — upright faces, italic — italic faces (brand.py font_families); the face is still detected from the file name
-export type BrandFont = { family: string; weights?: number[]; source?: "google" | "local"; files?: string[]; italic?: string[] };
+export type BrandFont = { family: string; weights?: number[]; source?: "google" | "local" | "system"; files?: string[]; italic?: string[] };
 // Brand tone (brand.json → tone: the expanded preset from `brand.py stage`, reel-defaults.json → brand_tones). kit reads
 // only the loudness of effects and the permissions: overshoot (spring bounce) and shake (the hype tone's light shake). The
 // other preset fields (memes, transitions, caps) are for visual_plan.py validate. No field → calm, no bounce or shake.
@@ -115,7 +115,8 @@ const loadLocal = (f: BrandFont): string => {
   return family;
 };
 
-export const brandFont = (f: BrandFont): string => (f.source === "local" ? loadLocal(f) : loadGoogle(f));
+export const brandFont = (f: BrandFont): string =>
+  f.source === "local" ? loadLocal(f) : f.source === "system" ? f.family : loadGoogle(f);
 
 export const useBrandFonts = (b: Brand) => ({ heading: brandFont(b.fonts.heading), body: brandFont(b.fonts.body) });
 

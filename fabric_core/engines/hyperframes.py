@@ -215,9 +215,38 @@ class HyperFramesEngine:
         composition = scene.get("composition")
         if not composition:
             raise ValueError(f"Сцена {scene.get('id')} не содержит composition")
+        source_html = (project / composition).resolve()
+        if not source_html.is_relative_to(project.resolve()) or not source_html.is_file():
+            raise FileNotFoundError(f"Не найден локальный HyperFrames HTML проекта: {composition}")
+        import re
+        html = source_html.read_text(encoding="utf-8", errors="replace")
+        root = re.search(r"<[^>]+\bid=['\"]root['\"][^>]*>", html, re.IGNORECASE)
+        if root is None:
+            root = re.search(r"<[^>]+data-composition-id=['\"][^'\"]+['\"][^>]*>", html, re.IGNORECASE)
+        if root is None:
+            raise ValueError(f"Не удалось определить корневые параметры композиции {composition}; задайте id=root или data-composition-id")
+        attributes = dict(re.findall(r"([\w-]+)=['\"]([^'\"]+)['\"]", root.group(0)))
+        for field in ("data-width", "data-height"):
+            if field not in attributes:
+                raise ValueError(f"Композиция {composition} не задаёт {field}; canvas нельзя сверить с таймлайном")
+        if (int(attributes["data-width"]) != int(options["width"])
+                or int(attributes["data-height"]) != int(options["height"])):
+            raise ValueError(f"Canvas HyperFrames {attributes['data-width']}x{attributes['data-height']} не совпадает с таймлайном {options['width']}x{options['height']}")
+        if "data-duration" in attributes:
+            duration = float(attributes["data-duration"])
+            expected_duration = int(options["duration_frames"]) / float(options["fps"])
+            if abs(duration - expected_duration) > 0.5 / float(options["fps"]):
+                raise ValueError(f"Длительность HyperFrames {duration:.3f} с не совпадает со сценой {expected_duration:.3f} с")
         output.parent.mkdir(parents=True, exist_ok=True)
         args = ["render", "-c", str(composition), "--fps", str(options["fps"]), "--output", str(output),
-                "--no-browser-gpu", "--workers=1", "--low-memory-mode"]
+                "--quality", {"low": "draft", "balanced": "looks", "auto": "looks", "high": "delivery"}.get(options.get("performance"), "looks")]
+        performance = options.get("performance", "balanced")
+        if performance == "low":
+            args += ["--no-browser-gpu", "--workers=1", "--low-memory-mode"]
+        elif performance == "high":
+            args += ["--workers=2"]
+        else:
+            args += ["--workers=auto"]
         if scene.get("kind", "video") == "overlay":
             args += ["--format", "webm"]
         self._run(self.command(*args), project, stream=True)

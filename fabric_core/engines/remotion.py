@@ -36,10 +36,10 @@ class RemotionEngine:
         status = self.status()
         if not status.available:
             raise EngineUnavailable(status.detail)
-        result = subprocess.run([self.node, str(self.cli), "--version"], cwd=self.project,
+        result = subprocess.run([self.node, str(self.cli), "versions"], cwd=self.project,
                                 text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=15)
         if result.returncode:
-            raise RuntimeError(result.stderr[-2000:] or "Remotion не запустился")
+            raise RuntimeError(result.stderr[-2000:] or result.stdout[-2000:] or "Remotion versions failed")
 
     def prepare_project(self, project: Path, **options: Any) -> None:
         if not self.status().available:
@@ -73,8 +73,11 @@ class RemotionEngine:
         else:
             props = project / props
         output.parent.mkdir(parents=True, exist_ok=True)
+        performance = options.get("performance", "balanced")
+        concurrency = {"low": 1, "balanced": 2, "auto": 2, "high": 4}.get(performance, 2)
         args = [self.node, str(self.cli), "render", "src/index.ts", str(composition), str(output), f"--props={props}",
-                "--concurrency=1"]
+                f"--concurrency={concurrency}", f"--fps={options['fps']}", f"--width={options['width']}",
+                f"--height={options['height']}", f"--duration-in-frames={options['duration_frames']}"]
         process: subprocess.Popen[str] | None = None
         try:
             process = subprocess.Popen(args, cwd=self.project, text=True, encoding="utf-8", errors="replace",

@@ -299,7 +299,10 @@ def check_repo_terms(private_terms):
     Every tracked file's name is checked, and the content of every tracked file outside plugins/ (check_plugin reads
     the plugins' content). An image or a font is not read; a file that is not UTF-8 text is read with replacements."""
     try:
-        out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
+        # Resolve tracked paths in this exact checkout without changing a user's global Git trust list.
+        # This also lets the checker run against disposable fixture repositories in tests.
+        out = subprocess.run(["git", "-c", "safe.directory=" + ROOT.as_posix(), "ls-files", "-z"],
+                             cwd=ROOT, capture_output=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError) as e:
         errors.append(f"git ls-files failed ({e}): the repository was not checked for private terms")
         return

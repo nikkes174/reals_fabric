@@ -10,6 +10,8 @@ from pathlib import Path
 
 from fabric_core import engine
 from fabric_core.config import ROOT, load_config
+from fabric_core.engines.hybrid import cancel_project_render
+from fabric_core.brands import add_published_topic, build_style_profile, list_published_topics
 from fabric_core.jobs import job_dir, read_job
 from fabric_core.preview.manager import preview_project
 from fabric_core.workflows import create_motion_project, create_website_capture, print_effects, print_engines, print_skills, run_project, run_reference
@@ -34,23 +36,48 @@ def main() -> int:
     motion.add_argument("--resolution", choices=("portrait", "landscape"), default="portrait")
     reference = sub.add_parser("reference", help="измерить локальный видео-референс средствами HyperFrames")
     reference.add_argument("--video", required=True)
+    reference.add_argument("--export", action="store_true", help="собрать ZIP-пакет для просмотра и анализа")
+    reference.add_argument("--include-audio", action="store_true", help="добавить аудио в экспортируемый ZIP")
+    style_profile = sub.add_parser("style-profile", help="добавить измерения референсов в профиль существующего бренда")
+    style_profile.add_argument("--brand", required=True)
+    style_profile.add_argument("--reference", action="append", required=True, help="каталог reference или analysis.json; можно повторять")
+    topic = sub.add_parser("topic", help="реестр опубликованных тем профиля бренда")
+    topic_sub = topic.add_subparsers(dest="topic_action", required=True)
+    topic_add = topic_sub.add_parser("add")
+    topic_add.add_argument("--brand", required=True)
+    topic_add.add_argument("--title", required=True)
+    topic_add.add_argument("--category")
+    topic_add.add_argument("--date")
+    topic_add.add_argument("--reference")
+    topic_add.add_argument("--hook")
+    topic_add.add_argument("--summary")
+    topic_add.add_argument("--statistics", help="JSON с фактически предоставленной статистикой")
+    topic_list = topic_sub.add_parser("list")
+    topic_list.add_argument("--brand", required=True)
     website = sub.add_parser("website", help="захватить страницу сайта в проект HyperFrames")
     website.add_argument("--url", required=True)
     website.add_argument("--project", required=True)
     preview = sub.add_parser("preview", help="предпросмотр HyperFrames/Remotion проекта")
     preview.add_argument("--project", required=True)
     preview.add_argument("--engine", choices=("auto", "remotion", "hyperframes", "hybrid"))
+    preview.add_argument("--performance", choices=("low", "balanced", "high", "auto"), default="low")
     browser = sub.add_parser("browser", help="управление локальным браузером HyperFrames")
     browser_sub = browser.add_subparsers(dest="browser_action", required=True)
     browser_sub.add_parser("ensure", help="установить закреплённый Chromium в runtime cache")
     create = sub.add_parser("create-job"); create.add_argument("--id", required=True)
-    for command in ("inspect", "plan", "status", "cancel"):
+    for command in ("inspect", "plan", "status"):
         p = sub.add_parser(command); p.add_argument("--job", required=True)
+    cancel = sub.add_parser("cancel", help="отменить legacy job или рендер указанного timeline-проекта")
+    cancel_target = cancel.add_mutually_exclusive_group(required=True)
+    cancel_target.add_argument("--job")
+    cancel_target.add_argument("--project")
     render = sub.add_parser("render", help="рендер существующей voiceover-задачи или frame-based проекта")
     render.add_argument("--job", help="ID существующей voiceover-задачи")
     render.add_argument("--project", help="путь к проекту с fabric.timeline.json")
     render.add_argument("--engine", choices=("auto", "remotion", "hyperframes", "hybrid"))
     render.add_argument("--scene", action="append", help="принудительно перерендерить указанную сцену (можно повторять)")
+    render.add_argument("--performance", choices=("low", "balanced", "high", "auto"), default="balanced")
+    render.add_argument("--quick-preview", action="store_true", help="рендерить в .fabric/preview, не заменяя финальный мастер")
     args = parser.parse_args()
     try:
         if args.command == "doctor":
@@ -64,13 +91,30 @@ def main() -> int:
             path = create_motion_project(args.id, args.resolution)
             print(f"Создан проект HyperFrames: {path}\nТаймлайн Reels Fabric: {path / 'fabric.timeline.json'}")
         elif args.command == "reference":
-            path = run_reference(Path(args.video))
+            if args.include_audio and not args.export:
+                raise ValueError("--include-audio допустим только вместе с --export")
+            path = run_reference(Path(args.video), export=args.export, include_audio=args.include_audio)
             print(f"Измерения референса сохранены: {path}")
+            if args.export:
+                report = json.loads(path.read_text(encoding="utf-8"))
+                print(f"ZIP-пакет: {report.get('export_zip')}")
+        elif args.command == "style-profile":
+            profile = build_style_profile(args.brand, [Path(item) for item in args.reference])
+            print(json.dumps(profile, ensure_ascii=False, indent=2))
+        elif args.command == "topic":
+            if args.topic_action == "add":
+                statistics = json.loads(args.statistics) if args.statistics else None
+                item = add_published_topic(args.brand, args.title, category=args.category, date=args.date,
+                                           reference=args.reference, hook=args.hook, summary=args.summary,
+                                           statistics=statistics)
+                print(json.dumps(item, ensure_ascii=False, indent=2))
+            else:
+                print(json.dumps(list_published_topics(args.brand), ensure_ascii=False, indent=2))
         elif args.command == "website":
             result = create_website_capture(args.url, Path(args.project))
             print(result)
         elif args.command == "preview":
-            path = preview_project(Path(args.project), args.engine)
+            path = preview_project(Path(args.project), args.engine, performance=args.performance)
             if path: print(f"Собранный предпросмотр: {path}")
         elif args.command == "browser":
             from fabric_core.engines import engines
@@ -83,17 +127,34 @@ def main() -> int:
         elif args.command == "plan": engine.plan(args.job)
         elif args.command == "render":
             if args.project:
-                path = run_project(Path(args.project), args.engine, args.scene)
-                print(f"Проверенный MP4: {path}")
+                project = Path(args.project).expanduser().resolve()
+                preview_output = project / ".fabric" / "preview" / "quick-preview.mp4" if args.quick_preview else None
+                profile = "low" if args.quick_preview else args.performance
+                path = run_project(project, args.engine, args.scene, output_override=preview_output, performance=profile)
+                print(f"{'Предпросмотр' if args.quick_preview else 'Проверенный MP4'}: {path}")
             elif args.job:
-                if args.engine not in (None, "auto", "remotion"):
-                    raise ValueError("Существующие voiceover job используют Remotion; для отдельного HyperFrames/hybrid проекта создайте motion project.")
-                engine.render(args.job)
+                if args.engine in ("hyperframes", "hybrid"):
+                    job_project = job_dir(args.job)
+                    if not (job_project / "fabric.timeline.json").is_file():
+                        raise ValueError(f"Для voiceover job {args.job} нет frame-based fabric.timeline.json. Старый job workflow не изменён; создайте таймлайн рядом с job.json и используйте относительные input/ assets.")
+                    preview_output = job_project / ".fabric" / "preview" / "quick-preview.mp4" if args.quick_preview else None
+                    profile = "low" if args.quick_preview else args.performance
+                    path = run_project(job_project, args.engine, args.scene, output_override=preview_output, performance=profile)
+                    print(f"{'Предпросмотр' if args.quick_preview else 'Проверенный MP4'}: {path}")
+                else:
+                    if args.quick_preview:
+                        raise ValueError("--quick-preview для voiceover job пока работает только с job-проектом, содержащим fabric.timeline.json")
+                    engine.render(args.job)
             else:
                 raise ValueError("Для render укажите --job или --project")
         elif args.command == "status":
             path = job_dir(args.job); print((path / "status.json").read_text(encoding="utf-8"))
-        elif args.command == "cancel": engine.cancel(args.job)
+        elif args.command == "cancel":
+            if args.project:
+                cancel_project_render(Path(args.project))
+                print(f"Рендер проекта остановлен: {Path(args.project).resolve()}")
+            else:
+                engine.cancel(args.job)
         return 0
     except Exception as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)

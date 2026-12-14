@@ -30,7 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from pic_track import pic_shots  # noqa: E402
-from reels_common import edit_dir, load_json, utf8_stdio
+from reels_common import edit_dir, load_json, local_media_args, utf8_stdio
 
 FPS = 30
 
@@ -59,9 +59,10 @@ def frames_of(video, start, dur, level=True):
     w, h = 1080 // HALF, 1920 // HALF
     # every frame as it is (no fps filter: it shifts frames on a rough cut whose first frame is not at 0; validate
     # samples the same frames, visual_plan._frames every=6)
-    r = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(video), "-vf",
-                        f"scale=1080:1920,scale={w}:{h}:flags=area,format=gray", "-fps_mode", "passthrough",
-                        "-f", "rawvideo", "-"], capture_output=True, timeout=600)
+    r = subprocess.run(local_media_args(["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}",
+                                         "-i", str(video), "-vf", f"scale=1080:1920,scale={w}:{h}:flags=area,format=gray",
+                                         "-fps_mode", "passthrough", "-f", "rawvideo", "-"]),
+                       capture_output=True, timeout=600)
     n = len(r.stdout) // (w * h)
     if r.returncode != 0 or n < 2:
         return None

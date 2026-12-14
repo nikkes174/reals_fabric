@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import copy
 import json
+import math
+import struct
 import subprocess
 import sys
 import shutil
@@ -11,7 +13,7 @@ from pathlib import Path
 
 from fabric_core.timeline.models import scene_cache_key
 from fabric_core.timeline.validation import validate_timeline
-from fabric_core.engines.hybrid import HybridRenderer
+from fabric_core.engines.hybrid import HybridRenderer, _decoded_alpha
 from fabric_core.engines.hyperframes import HyperFramesEngine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,10 +81,36 @@ class TimelineValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "повторный id"):
             validate_timeline(self.project, data)
 
+    def test_stale_render_owner_cleans_only_project_temporaries(self) -> None:
+        project = self.project / "stale-render-project"
+        project.mkdir()
+        (project / "scene.html").write_text("<html></html>", encoding="utf-8")
+        manifest = {"schema_version": 1, "engine": "hyperframes", "mode": "motion", "width": 1080,
+                    "height": 1920, "fps": 30, "scenes": [{"id": "main", "composition": "scene.html",
+                                                                  "duration_frames": 30}]}
+        (project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+        state = project / ".fabric" / "render-state.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"pid": 99999999, "project": str(project.resolve())}), encoding="utf-8")
+        temporary = project / ".fabric" / "cache" / "scenes" / ".main.rendering.mp4.hf-transaction-test"
+        temporary.mkdir(parents=True)
+        (temporary / "partial.bin").write_bytes(b"partial")
+        with self.assertRaisesRegex(ValueError, "Не найдены сцены"):
+            HybridRenderer(project).render(selected=["missing"])
+        self.assertFalse(state.exists())
+        self.assertFalse(temporary.exists())
+
     def test_audio_master_must_be_boolean(self) -> None:
         data = self.timeline()
         data["audio_master"] = "yes"
         with self.assertRaisesRegex(ValueError, "audio_master должен быть логическим"):
+            validate_timeline(self.project, data)
+
+    def test_audio_ducking_requires_voice_and_music_roles(self) -> None:
+        data = self.timeline()
+        data["audio_tracks"] = [{"source": "audio.wav", "role": "music"}]
+        data["audio_ducking"] = {"enabled": True}
+        with self.assertRaisesRegex(ValueError, "role voice и role music"):
             validate_timeline(self.project, data)
 
     def test_managed_hyperframes_browser_is_detected(self) -> None:
@@ -102,6 +130,61 @@ class TimelineValidationTests(unittest.TestCase):
         (self.project / "scene.html").write_text("<html>changed</html>", encoding="utf-8")
         self.assertNotEqual(key_first, scene_cache_key(self.project, data, first, "hyperframes", "0.10.43"))
         self.assertEqual(key_second, scene_cache_key(self.project, data, second, "hyperframes", "0.10.43"))
+
+    def test_cache_hashes_recursive_html_css_and_js_dependencies(self) -> None:
+        (self.project / "scripts").mkdir()
+        (self.project / "styles").mkdir()
+        (self.project / "scripts" / "motion.js").write_text("import '../styles/scene.css';", encoding="utf-8")
+        (self.project / "styles" / "scene.css").write_text(".x { color: red; }", encoding="utf-8")
+        (self.project / "scene.html").write_text('<script src="scripts/motion.js"></script>', encoding="utf-8")
+        data = validate_timeline(self.project, self.timeline())
+        first, second = data["scenes"]
+        key = scene_cache_key(self.project, data, first, "hyperframes", "0.10.43")
+        (self.project / "styles" / "scene.css").write_text(".x { color: blue; }", encoding="utf-8")
+        self.assertNotEqual(key, scene_cache_key(self.project, data, first, "hyperframes", "0.10.43"))
+        other_key = scene_cache_key(self.project, data, second, "hyperframes", "0.10.43")
+        self.assertEqual(other_key, scene_cache_key(self.project, data, second, "hyperframes", "0.10.43"))
+
+    def test_remotion_cache_hashes_selected_import_graph_without_sibling_scenes(self) -> None:
+        remotion = self.project / "remotion"
+        source = remotion / "src"
+        (source / "styles").mkdir(parents=True)
+        (source / "index.ts").write_text('import { registerRoot } from "remotion"; import { Root } from "./Root";', encoding="utf-8")
+        (source / "Root.tsx").write_text('import First from "./First"; import Second from "./Second";\n'
+            '<Composition id="FirstScene" component={First} /><Composition id="SecondScene" component={Second} />', encoding="utf-8")
+        (source / "First.tsx").write_text('import "./styles/common.css"; import {staticFile} from "remotion"; const img=staticFile("still.png");', encoding="utf-8")
+        (source / "Second.tsx").write_text("export const other = 1;", encoding="utf-8")
+        (source / "styles" / "common.css").write_text(".title { color: red; }", encoding="utf-8")
+        (remotion / "public").mkdir()
+        (remotion / "public" / "still.png").write_bytes(b"still")
+        (remotion / "package.json").write_text('{"dependencies":{"remotion":"4.0.0"}}', encoding="utf-8")
+        (remotion / "package-lock.json").write_text('{"lockfileVersion":3}', encoding="utf-8")
+        data = validate_timeline(self.project, self.timeline())
+        scene = {"id": "remotion", "kind": "video", "engine": "remotion", "composition_id": "FirstScene",
+                 "duration_frames": 90}
+        key = scene_cache_key(self.project, data, scene, "remotion", "4.0.0", remotion_root=remotion)
+        (source / "Second.tsx").write_text("export const other = 2;", encoding="utf-8")
+        self.assertEqual(key, scene_cache_key(self.project, data, scene, "remotion", "4.0.0", remotion_root=remotion))
+        (source / "styles" / "common.css").write_text(".title { color: blue; }", encoding="utf-8")
+        self.assertNotEqual(key, scene_cache_key(self.project, data, scene, "remotion", "4.0.0", remotion_root=remotion))
+
+    def test_transition_overlap_is_explicit_and_keeps_declared_frame_duration(self) -> None:
+        data = self.timeline()
+        data["scenes"] = [
+            {"id": "intro", "engine": "source", "source": "intro.mp4", "duration_frames": 90},
+            {"id": "main", "engine": "source", "source": "other.mp4", "start_frame": 75, "duration_frames": 210},
+        ]
+        data["transitions"] = [{"from_scene": "intro", "to_scene": "main", "type": "fade", "duration_frames": 15}]
+        # The media paths are validated only for real source scenes; use HTML scenes in this schema unit test.
+        data["scenes"][0] = {"id": "intro", "composition": "scene.html", "duration_frames": 90}
+        data["scenes"][1] = {"id": "main", "composition": "other.html", "start_frame": 75, "duration_frames": 210}
+        data["duration_frames"] = 285
+        validated = validate_timeline(self.project, data)
+        self.assertEqual(validated["duration_frames"], 285)
+        invalid = copy.deepcopy(data)
+        invalid["scenes"][1]["start_frame"] = 76
+        with self.assertRaisesRegex(ValueError, "стыку/переходу"):
+            validate_timeline(self.project, invalid)
 
     def test_repository_motion_and_hybrid_examples_validate(self) -> None:
         for name, expected_frames in (("motion-demo", 300), ("hybrid-demo", 300), ("catalog-demo", 750)):
@@ -154,6 +237,146 @@ class TimelineValidationTests(unittest.TestCase):
         output = HybridRenderer(project).render()
         self.assertTrue(output.is_file())
         self.assertGreater(output.stat().st_size, 1024)
+        quality_path = project / ".fabric" / "quality-report.json"
+        self.assertTrue(quality_path.is_file())
+        quality = json.loads(quality_path.read_text(encoding="utf-8"))
+        self.assertEqual(quality["technical_status"], "passed")
+        self.assertEqual(quality["visual_review_status"], "pending_visual_inspection")
+        self.assertTrue(Path(quality["contact_sheet"]).is_file())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") or (ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file(),
+                         "FFmpeg is not installed")
+    def test_explicit_xfade_preserves_the_declared_project_duration(self) -> None:
+        ffmpeg = shutil.which("ffmpeg") or str(ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe")
+        project = self.project / "transition-project"
+        project.mkdir()
+        for name, color in (("first", "blue"), ("second", "red")):
+            result = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                     f"color=c={color}:s=160x288:r=30:d=1", "-an", "-c:v", "libx264", "-pix_fmt",
+                                     "yuv420p", str(project / f"{name}.mp4")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        manifest = {"schema_version": 1, "engine": "hybrid", "mode": "hybrid", "width": 160, "height": 288,
+                    "fps": 30, "duration_frames": 54,
+                    "scenes": [{"id": "first", "engine": "source", "source": "first.mp4", "duration_frames": 30},
+                               {"id": "second", "engine": "source", "source": "second.mp4", "start_frame": 24,
+                                "duration_frames": 30}],
+                    "transitions": [{"from_scene": "first", "to_scene": "second", "type": "fade", "duration_frames": 6}],
+                    "output": "output/final.mp4"}
+        (project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+        output = HybridRenderer(project).render()
+        probe = subprocess.run([str(ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffprobe.exe") if sys.platform == "win32" else "ffprobe",
+                               "-v", "error", "-show_entries", "format=duration", "-of", "json", str(output)],
+                              capture_output=True, text=True)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+        self.assertAlmostEqual(float(json.loads(probe.stdout)["format"]["duration"]), 1.8, delta=0.04)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") or (ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file(),
+                         "FFmpeg is not installed")
+    def test_decoded_alpha_and_overlay_composite_pixels(self) -> None:
+        ffmpeg = shutil.which("ffmpeg") or str(ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe")
+        project = self.project / "alpha-project"
+        project.mkdir()
+        background = project / "background.mp4"
+        result = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                 "color=c=red:s=160x288:r=30:d=2", "-an", "-c:v", "libx264", "-pix_fmt",
+                                 "yuv420p", str(background)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        overlay = project / "overlay.webm"
+        alpha_graph = "color=c=black:s=160x288:r=30:d=1,format=rgba,geq=r='0':g='0':b='255':a='if(lte(X,79),128,0)',format=yuva420p"
+        result = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", alpha_graph,
+                                 "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-auto-alt-ref", "0",
+                                 "-lossless", "1", str(overlay)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(_decoded_alpha(overlay), "decoded overlay must contain both transparent and visible pixels")
+
+        (project / "overlay.html").write_text("<html></html>", encoding="utf-8")
+        manifest = {"schema_version": 1, "engine": "hybrid", "mode": "hybrid", "width": 160, "height": 288,
+                    "fps": 30, "duration_frames": 60,
+                    "scenes": [{"id": "base", "engine": "source", "source": "background.mp4", "duration_frames": 60},
+                               {"id": "logo", "engine": "hyperframes", "kind": "overlay", "composition": "overlay.html",
+                                "start_frame": 15, "duration_frames": 30}], "output": "output/final.mp4"}
+        (project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+        renderer = HybridRenderer(project)
+        self.assertTrue(renderer._valid_cached_scene(overlay, renderer.timeline["scenes"][1]))
+        output = project / "composited.mp4"
+        renderer._assemble({"base": background, "logo": overlay}, output)
+        renderer._verify_output(output)
+
+        def pixel(path: Path, x: int, y: int) -> tuple[int, int, int]:
+            decoded = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-ss", "1.0", "-i", str(path),
+                                      "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+                                     capture_output=True)
+            self.assertEqual(decoded.returncode, 0, decoded.stderr.decode("utf-8", "replace"))
+            offset = (y * 160 + x) * 3
+            return tuple(decoded.stdout[offset:offset + 3])
+
+        before = pixel(background, 16, 80)
+        blended = pixel(output, 16, 80)
+        transparent = pixel(output, 120, 80)
+        self.assertGreater(sum(abs(a - b) for a, b in zip(before, blended)), 80)
+        self.assertLess(sum(abs(a - b) for a, b in zip(before, transparent)), 45)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") or (ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file(),
+                         "FFmpeg is not installed")
+    def test_audio_track_offsets_are_sample_delays_in_final_pcm(self) -> None:
+        ffmpeg = shutil.which("ffmpeg") or str(ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe")
+        project = self.project / "audio-sync-project"
+        project.mkdir()
+        base = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                               "color=c=blue:s=160x288:r=30:d=5", "-an", "-c:v", "libx264", "-pix_fmt",
+                               "yuv420p", str(project / "base.mp4")], capture_output=True, text=True)
+        self.assertEqual(base.returncode, 0, base.stderr)
+
+        tracks = []
+        tones = ((440, 32_000, 0), (880, 44_100, 60), (1320, 48_000, 90))
+        for index, (frequency, sample_rate, start_frame) in enumerate(tones):
+            name = f"tone-{index}.wav"
+            result = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                     f"sine=frequency={frequency}:sample_rate={sample_rate}:duration=5",
+                                     "-c:a", "pcm_s16le", str(project / name)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            track = {"source": name, "volume": 1.0, "role": "other"}
+            if index == 2:
+                track["start_event"] = "third-tone-start"
+            else:
+                track["start_frame"] = start_frame
+            tracks.append(track)
+
+        manifest = {
+            "schema_version": 1, "engine": "hybrid", "mode": "hybrid", "width": 160, "height": 288, "fps": 30,
+            "duration_frames": 150,
+            "scenes": [{"id": "base", "engine": "source", "source": "base.mp4", "duration_frames": 150}],
+            "events": [{"id": "third-tone-start", "anchor": {"type": "frame", "frame": 90}}],
+            "audio_tracks": tracks,
+            "output": "output/final.mp4",
+        }
+        (project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+        output = HybridRenderer(project).render()
+        decoded = subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-i", str(output), "-map", "0:a:0",
+                                  "-ac", "1", "-ar", "48000", "-f", "s16le", "pipe:1"],
+                                 capture_output=True)
+        self.assertEqual(decoded.returncode, 0, decoded.stderr.decode("utf-8", "replace"))
+        sample_count = len(decoded.stdout) // 2
+        samples = struct.unpack("<" + "h" * sample_count, decoded.stdout[:sample_count * 2])
+
+        def amplitude(frequency: int, start: float, duration: float = 0.08) -> float:
+            begin = round(start * 48_000)
+            count = round(duration * 48_000)
+            chunk = samples[begin:begin + count]
+            omega = 2.0 * math.pi * frequency / 48_000
+            coefficient = 2.0 * math.cos(omega)
+            previous = previous2 = 0.0
+            for sample in chunk:
+                current = sample + coefficient * previous - previous2
+                previous2, previous = previous, current
+            power = previous * previous + previous2 * previous2 - coefficient * previous * previous2
+            return 2.0 * math.sqrt(max(0.0, power)) / max(1, len(chunk)) / 32768.0
+
+        self.assertGreater(amplitude(440, 0.2), 0.04)
+        self.assertLess(amplitude(880, 1.70), 0.02)
+        self.assertGreater(amplitude(880, 2.10), 0.04)
+        self.assertLess(amplitude(1320, 2.70), 0.02)
+        self.assertGreater(amplitude(1320, 3.10), 0.04)
 
 
 if __name__ == "__main__":

@@ -15,12 +15,47 @@
     "duration_frames": {"type": "integer", "minimum": 1},
     "output": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.mp4$"},
     "audio_master": {"type": "boolean", "default": false, "description": "Run the assembled video through the existing Reels Fabric master_audio.py process."},
+    "scene_audio": {"enum": ["auto", "include", "mute"], "default": "auto", "description": "auto includes embedded scene audio only when audio_tracks is empty; include mixes it with audio_tracks; mute discards it."},
+    "audio_ducking": {
+      "type": "object",
+      "properties": {
+        "enabled": {"type": "boolean", "default": false},
+        "threshold": {"type": "number", "minimum": 0.001, "maximum": 1.0, "default": 0.04},
+        "ratio": {"type": "number", "minimum": 1.0, "maximum": 20.0, "default": 4.0},
+        "attack_ms": {"type": "number", "minimum": 0.1, "maximum": 5000, "default": 20},
+        "release_ms": {"type": "number", "minimum": 1, "maximum": 10000, "default": 300}
+      }
+    },
+    "transitions": {
+      "type": "array",
+      "items": {"type": "object", "required": ["from_scene", "to_scene", "duration_frames"], "properties": {
+        "from_scene": {"type": "string"}, "to_scene": {"type": "string"},
+        "type": {"type": "string", "default": "fade"},
+        "duration_frames": {"type": "integer", "minimum": 1},
+        "assets": {"type": "array", "items": {"type": "string"}}
+      }}
+    },
     "audio_tracks": {
       "type": "array",
       "items": {"type": "object", "required": ["source"], "properties": {
-        "source": {"type": "string"}, "start_frame": {"type": "integer", "minimum": 0}, "volume": {"type": "number", "minimum": 0, "maximum": 4}
+        "source": {"type": "string"}, "start_frame": {"type": "integer", "minimum": 0}, "start_event": {"type": "string"}, "volume": {"type": "number", "minimum": 0, "maximum": 4},
+        "role": {"enum": ["voice", "music", "sfx", "other"], "default": "other"},
+        "fade_in_frames": {"type": "integer", "minimum": 0}, "fade_out_frames": {"type": "integer", "minimum": 0}
       }}
     },
+    "transcript_file": {"type": "string"},
+    "music_events_file": {"type": "string"},
+    "events": {"type": "array", "items": {"type": "object", "required": ["id", "anchor"], "properties": {
+      "id": {"type": "string"},
+      "anchor": {"type": "object", "required": ["type"], "properties": {
+        "type": {"enum": ["frame", "time", "word", "phrase", "semantic_scene", "music_accent"]},
+        "frame": {"type": "integer"}, "seconds": {"type": "number"}, "value": {"type": "string"},
+        "transcript": {"type": "string"}, "scene": {"type": "string"}, "position": {"enum": ["start", "middle", "end"]},
+        "edge": {"enum": ["start", "end"]}, "occurrence": {"type": "integer", "minimum": 1},
+        "events_file": {"type": "string"}, "offset_frames": {"type": "integer"},
+        "minimum_confidence": {"type": "number", "minimum": 0, "maximum": 1}
+      }}
+    }}},
     "scenes": {
       "type": "array", "minItems": 1,
       "items": {"type": "object", "required": ["id", "duration_frames"], "properties": {
@@ -29,6 +64,9 @@
         "kind": {"enum": ["video", "overlay"]}, "start_frame": {"type": "integer", "minimum": 0},
         "duration_frames": {"type": "integer", "minimum": 1}, "composition": {"type": "string"},
         "composition_id": {"type": "string"}, "props": {"type": "string"}, "source": {"type": "string"},
+        "hold_last_frame": {"type": "boolean", "description": "Explicitly hold a short source clip's final frame to fill the declared scene duration."},
+        "trim_source": {"type": "boolean", "description": "Explicitly allow trimming a longer source clip to the declared scene duration."},
+        "brand_profile": {"type": "string"}, "style_profile": {"type": "string"}, "brand_file": {"type": "string"},
         "assets": {"type": "array", "items": {"type": "string"}}
       }, "anyOf": [{"required": ["composition"]}, {"required": ["composition_id"]}, {"required": ["source"]}]}
     }

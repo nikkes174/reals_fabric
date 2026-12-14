@@ -38,3 +38,13 @@ For external stock footage or AI-generated assets, use reels-fabric-online only 
 - Store multi-engine timelines as `fabric.timeline.json`; keep scene timing in integer frames and convert to seconds only when rendering HTML.
 - Keep projects local by default. Do not send telemetry beacons, use cloud render, or call paid APIs without explicit user permission.
 - Verify every rendered MP4 with FFprobe before reporting success. Record known limitations in project documentation.
+- Never call a render visually reviewed based on FFprobe alone. Save a quality report and contact sheet for agent review.
+- Use `fabric.py reference --video <file>` for a hash-keyed local analysis package; `--export` builds a ZIP, and audio enters it only with `--include-audio`.
+- Review extracted reference frames before recording any visual style claim. Preserve measured values and mark unavailable transcript, camera motion, music accents, and typography as unknown.
+- Extend an existing `workspace/brands/<slug>/brand.json` with style references and published topics; record performance statistics only when the user supplies them.
+- Use integer frame offsets for scenes, audio, events, and transition overlap. Audio delay is applied in samples at 48 kHz.
+- Source clips must match their scene length. Set `trim_source: true` to allow explicit trimming or `hold_last_frame: true` to allow an explicit tail hold.
+- A transition is an explicit overlap: pair neighboring scenes in `transitions`, set `duration_frames`, and set the next scene's `start_frame` to reflect the overlap. The project duration includes the overlap once.
+- Use `--quick-preview` to create a separate preview under `.fabric/preview/`; keep the final master separate. Cancel a timeline project with `fabric.py cancel --project <project>`; stop only the process tree recorded by that project.
+- Keep HyperFrames and GSAP dependencies local in demo/client projects. Do not rely on remote CDN scripts or fonts during a local render.
+- Before delivery, inspect `.fabric/quality-report.json` and its contact sheet, then correct visible defects and render again.

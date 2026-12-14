@@ -74,7 +74,7 @@ Face detection требует отдельно OpenCV и файла модели
 
 ## HyperFrames и гибридные проекты
 
-Reels Fabric сохраняет прежний Remotion/ReelKit для Reels и voiceover и добавляет локальный HyperFrames для HTML-анимации, Motion Graphics и сцен с прозрачностью. HyperFrames CLI закреплён в `config/hyperframes.dependencies.json`; для него нужен Node.js 22.19+. Установщик не обновляет Node автоматически и не мешает Remotion, если эта версия не установлена.
+Reels Fabric сохраняет прежний Remotion/ReelKit workflow и добавляет локальный HyperFrames для HTML-анимации, Motion Graphics и сцен с прозрачностью. HyperFrames CLI и GSAP закреплены в `config/hyperframes.dependencies.json`; требуется Node.js 22.19+. Установщик не обновляет Node автоматически, выводит инструкцию и оставляет Remotion доступным. После установки он копирует GSAP и лицензию в demo-проекты, устанавливает Chromium и проверяет девять официальных Agent Skills.
 
 Подробно: [инструкция HyperFrames](docs/hyperframes.md). Быстрые команды:
 
@@ -85,8 +85,17 @@ python fabric.py motion --id promo --resolution portrait
 python fabric.py render --project workspace/projects/promo
 python fabric.py preview --project workspace/projects/promo
 python fabric.py render --project examples/hyperframes/hybrid-demo
+python fabric.py render --project workspace/projects/promo --quick-preview
+python fabric.py cancel --project workspace/projects/promo
+python fabric.py reference --video reals_files/reference.mp4 --export
+python fabric.py style-profile --brand pattaya-days --reference workspace/references/<id>/analysis.json
+python fabric.py topic add --brand pattaya-days --title "Новая тема" --category "Интерьер"
 ```
 
-Гибридные проекты используют `fabric.timeline.json`, целые кадры и отдельную папку на проект. Сцены Remotion/HyperFrames кэшируются в `.fabric/cache/scenes/`; `--scene <id>` принудительно перерисовывает выбранную сцену. Общий микс задаётся в `audio_tracks`; для voice-led ролика `audio_master: true` повторно использует существующий мастеринг `master_audio.py`. `fabric.py effects --engine all` показывает официальный каталог HyperFrames и текущие компоненты ReelKit; локальное добавление компонента доступно для официальных HyperFrames ID. В `.agents/skills/` лежат девять официальных HyperFrames Agent Skills, закреплённых на `v0.10.43`, и отдельная инструкция Reels Fabric. Пакет HyperFrames распространяется под Apache-2.0; облачный рендер и платные сервисы не требуются.
+Гибридные проекты используют `fabric.timeline.json`, целые кадры и отдельную папку на проект. Сцены Remotion/HyperFrames кэшируются по HTML/CSS/JS-зависимостям и проверенным медиа; `--scene <id>` принудительно перерисовывает выбранную сцену. Аудиозадержка задаётся в кадрах и переводится в сэмплы 48 кГц; поддерживаются fades и ducking. FFmpeg-переходы требуют явного overlap, входящих сцен и длительности в кадрах. Короткий источник требует `hold_last_frame: true`, длинный — `trim_source: true`. Быстрый предпросмотр сохраняется отдельно от финального MP4. После рендера `.fabric/quality-report.json` и контактный лист фиксируют технические проверки; визуальная оценка остаётся отдельным этапом. Общий микс задаётся в `audio_tracks`; для voice-led ролика `audio_master: true` использует существующий мастеринг `master_audio.py` один раз.
+
+`fabric.py reference --video ...` формирует хешированный пакет с кадрами, переходами, метаданными, транскрипцией (если доступна локальная Faster Whisper модель), раскадровкой и contact sheet. ZIP по умолчанию не содержит аудио; добавляйте его только явным флагом `--include-audio`. `style-profile` дополняет существующий `brand.json` измерениями из референсов и помечает непроверенные визуальные поля. Реестр `topic` хранит опубликованные темы, а статистику — только если её предоставили.
+
+В `.agents/skills/` лежат девять официальных HyperFrames Agent Skills, закреплённых на `v0.10.43`, и отдельная инструкция Reels Fabric. Пакет HyperFrames распространяется под Apache-2.0; облачный рендер и платные сервисы не требуются.
 
 В `examples/hyperframes/` лежат Motion Graphics, Hybrid-проект и `catalog-demo` с официальными `chromatic-radial-split`, `carousel-orbit-1` и `data-chart` блоками. Они используют установленный официальный CLI и существующий Remotion `ReelKit`. `fabric.py doctor` показывает наличие зависимостей обоих движков; он не запускает демонстрационный рендер. Если npm-пакет не установлен из-за версии Node или недоступной сети, существующие команды Reels/Remotion продолжают работать.

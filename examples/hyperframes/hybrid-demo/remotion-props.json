@@ -1,4 +1,24 @@
 {
+  "brand": {
+    "slug": "hybrid-demo",
+    "name": "Hybrid Demo",
+    "colors": {
+      "primary": "#16181D",
+      "accent": "#C7F36A",
+      "light": "#F5F4F0",
+      "text_on_primary": "#F5F4F0",
+      "text_on_accent": "#16181D",
+      "extra": {}
+    },
+    "fonts": {
+      "heading": { "family": "Arial", "weights": [700], "source": "system" },
+      "body": { "family": "Arial", "weights": [400, 700], "source": "system" }
+    },
+    "logos": {},
+    "motion": "calm",
+    "subtitles_default": "plate",
+    "style_default": "marker"
+  },
   "captions": {
     "duration": 3,
     "segments": [],

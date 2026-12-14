@@ -17,7 +17,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kit import KIT, STARTER, kit_version, newer, remotion_fix, remotion_version, script_cmd
 from reels_common import (SETTINGS_FILE, editing_json, is_project, load_json, online, project_root, project_settings,
-                          remotion_leftovers, utf8_stdio)
+                          local_media_args, local_media_tool, remotion_leftovers, utf8_stdio)
 
 OS = {"Windows": "windows", "Darwin": "macos"}.get(platform.system(), "linux")
 PY = Path(sys.executable).name if OS != "windows" else "python"
@@ -49,7 +49,7 @@ def add(name, level, ok, found="", fix=""):
 
 def out(cmd):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+        r = subprocess.run(local_media_args(cmd), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         return (r.stdout or "") + (r.stderr or "")
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -68,20 +68,22 @@ def check_python():
 
 
 def check_ffmpeg():
-    ff, fp = shutil.which("ffmpeg"), shutil.which("ffprobe")
-    m = re.search(r"ffmpeg version (\S+)", out(["ffmpeg", "-hide_banner", "-version"])) if ff else None
-    add("ffmpeg", "required", ff, m.group(1) if m else "", INSTALL["ffmpeg"])
-    pm = re.search(r"ffprobe version (\S+)", out(["ffprobe", "-hide_banner", "-version"])) if fp else None
-    add("ffprobe", "required", fp, pm.group(1) if pm else "", INSTALL["ffmpeg"])
-    if not ff:
+    ff, fp = local_media_tool("ffmpeg"), local_media_tool("ffprobe")
+    have_ff = Path(ff).is_file() if Path(ff).is_absolute() else shutil.which(ff) is not None
+    have_fp = Path(fp).is_file() if Path(fp).is_absolute() else shutil.which(fp) is not None
+    m = re.search(r"ffmpeg version (\S+)", out([ff, "-hide_banner", "-version"])) if have_ff else None
+    add("ffmpeg", "required", have_ff, m.group(1) if m else "", INSTALL["ffmpeg"])
+    pm = re.search(r"ffprobe version (\S+)", out([fp, "-hide_banner", "-version"])) if have_fp else None
+    add("ffprobe", "required", have_fp, pm.group(1) if pm else "", INSTALL["ffmpeg"])
+    if not have_ff:
         return
-    enc, flt = out(["ffmpeg", "-hide_banner", "-encoders"]), out(["ffmpeg", "-hide_banner", "-filters"])
+    enc, flt = out([ff, "-hide_banner", "-encoders"]), out([ff, "-hide_banner", "-filters"])
     add("ffmpeg: libx264", "required", "libx264" in enc, "", "an ffmpeg build with libx264 (the packages above have it)")
     add("ffmpeg: loudnorm, haldclut", "required", "loudnorm" in flt and "haldclut" in flt, "",
         "a full ffmpeg build (the packages above have it)")
     # the option, not the version number (a nightly build says N-117000-g...): frame picks, the cover and the trackers
     # pass -fps_mode, which came in ffmpeg 5.1 (Ubuntu 22.04 has 4.4)
-    add("ffmpeg 5.1+ (-fps_mode)", "required", "-fps_mode" in out(["ffmpeg", "-hide_banner", "-h", "full"]),
+    add("ffmpeg 5.1+ (-fps_mode)", "required", "-fps_mode" in out([ff, "-hide_banner", "-h", "full"]),
         m.group(1) if m else "", "ffmpeg 5.1 or newer: on Ubuntu 22.04 and older the system package is 4.x; take a "
         "static build from ffmpeg.org (johnvansickle.com) or a newer release")
     add("ffmpeg: libvpx-vp9 (figure with alpha)", "optional", "libvpx-vp9" in enc, "", "a full ffmpeg build")
@@ -89,7 +91,7 @@ def check_ffmpeg():
 
 def check_python_packages():
     add("Pillow", "required", has_module("PIL"), "", INSTALL["pillow"])
-    add("numpy", "required", has_module("numpy"), "", INSTALL["numpy"])
+    add("numpy (music.py)", "required", has_module("numpy"), "", INSTALL["numpy"])
     add("psutil", "required", has_module("psutil"), "", f"{PY} -m pip install psutil")
     add("jsonschema", "required", has_module("jsonschema"), "", f"{PY} -m pip install jsonschema")
     add("OpenCV (faces.py; track.py: callouts that follow an object)", "optional", has_module("cv2"), "", INSTALL["opencv"])
@@ -143,8 +145,8 @@ def check_node(remotion):
             ver, remotion_fix(ship))
     add("node_modules installed", "required", (Path(remotion) / "node_modules" / "remotion").is_dir(), "",
         f"cd {remotion} && npm install")
-    browser = next((p for p in (Path(remotion) / "node_modules" / ".remotion").glob(
-        "chrome-headless-shell/**/chrome-headless-shell.exe") if p.is_file()), None)
+    browser_root = Path(remotion) / "node_modules" / ".remotion" / "chrome-headless-shell"
+    browser = next((p for p in browser_root.rglob("chrome-headless-shell.exe") if p.is_file()), None)
     add("Remotion headless browser", "required", browser is not None, str(browser) if browser else "not installed",
         f"cd {remotion} && npx remotion browser ensure --browser=chrome")
     have, ship = kit_version(Path(remotion) / "src"), kit_version(KIT)

@@ -20,10 +20,16 @@ python fabric.py preview --project workspace/projects/product-intro
 python fabric.py render --project workspace/projects/product-intro
 python fabric.py render --project examples/hyperframes/hybrid-demo --scene hyperframes-main
 python fabric.py reference --video reals_files/reference.mp4
+python fabric.py reference --video reals_files/reference.mp4 --export
+python fabric.py reference --video reals_files/reference.mp4 --export --include-audio
+python fabric.py style-profile --brand pattaya-days --reference workspace/references/<reference-id>/analysis.json
+python fabric.py topic add --brand pattaya-days --title "Не украшай ёлку, пока не узнаешь это!" --category "Новогодний интерьер"
+python fabric.py render --project workspace/projects/promo --quick-preview
+python fabric.py cancel --project workspace/projects/promo
 python fabric.py website --url https://example.com --project workspace/projects/product-intro
 ```
 
-`effects` запрашивает живой официальный registry через `hyperframes catalog`; установка проходит через `hyperframes add`. Каталог недоступен без установленного CLI и сетевого доступа к registry. В `examples/hyperframes/catalog-demo` эти команды установили официальные `chromatic-radial-split`, `carousel-orbit-1` и `data-chart`; использованы их оригинальные композиции, а hashes записаны в `hyperframes.lock.json`. Каталоговые блоки и их демонстрационные медиа могут иметь отдельные условия использования. Референсный анализ измеряет метаданные, cuts и events официальным локальным CLI; выводы о стиле и композиции агент делает по кадрам, а не выдумывает автоматически. `website` использует официальный `hyperframes capture` после передачи пользователем URL и сохраняет захват в папке проекта.
+`effects` запрашивает живой официальный registry через `hyperframes catalog`; установка проходит через `hyperframes add`. Каталог недоступен без установленного CLI и сетевого доступа к registry. В `examples/hyperframes/catalog-demo` используются официальные `chromatic-radial-split`, `carousel-orbit-1` и `data-chart`; происхождение компонентов закреплено в `hyperframes.lock.json`. Каталоговые блоки и их медиа могут иметь отдельные условия использования. Локальный reference workflow сохраняет исходные измерения HyperFrames, FFmpeg cuts, ключевые кадры, кадры переходов, аудио, раскадровку и ZIP. Если локальная Faster Whisper/model недоступны, transcript получает явный статус недоступности. Стиль, типографику и семантику подтверждает агент по кадрам. `website` использует официальный `hyperframes capture` после передачи пользователем URL и сохраняет захват в папке проекта.
 
 ## Универсальный таймлайн
 
@@ -41,25 +47,36 @@ python fabric.py website --url https://example.com --project workspace/projects/
   "duration_frames": 300,
   "scenes": [
     {"id":"intro","engine":"hyperframes","kind":"video","composition":"compositions/intro.html","duration_frames":90},
-    {"id":"main","engine":"remotion","kind":"video","composition_id":"ReelKit","props":"reelkit-props.json","duration_frames":210},
+    {"id":"main","engine":"remotion","kind":"video","composition_id":"ReelKit","props":"reelkit-props.json","start_frame":75,"duration_frames":225},
     {"id":"logo","engine":"hyperframes","kind":"overlay","composition":"compositions/logo.html","start_frame":240,"duration_frames":60}
+  ],
+  "transitions": [
+    {"from_scene":"intro","to_scene":"main","type":"fade","duration_frames":15}
   ],
   "audio_tracks": [],
   "output": "output/final.mp4"
 }
 ```
 
-Порядок и длительность задаются целыми кадрами. Полноэкранные видео-сцены должны без пробелов покрывать весь проект. Overlay-сцены используют WebM alpha; обычный H.264 MP4 не поддерживает прозрачность. Общие voiceover/music/SFX перечисляются в `audio_tracks`, чтобы мастерить их один раз. Сборщик не смешивает аудио из отдельных рендеров сцен.
+Порядок и длительность задаются целыми кадрами. Без transition полноэкранные сцены должны идти подряд. Явный FFmpeg transition перекрывает соседние сцены; установите `start_frame` следующей сцены равным концу предыдущей минус `duration_frames`. Общая длительность включает overlap один раз, поэтому нет скрытого сокращения ролика. Overlay-сцены используют WebM alpha; фактические декодированные alpha-пиксели проверяются до сборки. Общие voiceover/music/SFX перечисляются в `audio_tracks`, чтобы мастерить их один раз. Сборщик переносит embedded audio исходных клипов в финал при включённом `scene_audio`.
 
-В `assets` перечисляйте все файлы, от которых зависит сцена. Ключ кэша учитывает HTML/props/source, перечисленные assets, параметры сцены, размер/FPS и версию движка. `--scene id` принудительно перерендеривает указанную сцену, а остальные актуальные сцены берутся из `.fabric/cache/scenes/`. Для каждого проекта кэш и отчёт остаются в его каталоге.
+В `assets` перечисляйте файлы, которые композиция загружает динамически. Ключ кэша рекурсивно учитывает локальные HTML/CSS/JS зависимости, props/source, locks, brand files, параметры сцены, canvas/FPS и версию движка. Перед повторным использованием медиа проверяется через FFprobe; некорректный/неполный кэш пересоздаётся. `--scene id` принудительно перерендеривает выбранную сцену, остальные пригодные сцены остаются в `.fabric/cache/scenes/`. Для каждого проекта кэш и отчёты остаются в его каталоге. Длительности источника проверяются: разрешённый trim задавайте `trim_source: true`, разрешённый стоп-кадр — `hold_last_frame: true`.
 
-Общий voiceover/music/SFX mix задаётся в `audio_tracks`. Для voice-led проекта можно добавить `"audio_master": true`: финальный микс проходит через существующий `master_audio.py` и его two-pass loudness/acceptance checks; мастеринг читает собранное видео и записывает временный файл, а исходный render заменяется только после проверки. Здесь не загружается `sfx.json` (`--no-sfx`), потому что timeline принимает только явно заданные дорожки. Не включайте этот режим для одного только музыкального bed: используйте его для дикторского или уже сбалансированного voice-led mix.
+Общий voiceover/music/SFX mix задаётся в `audio_tracks`. Смещения переводятся в сэмплы 48 кГц, разные исходные sample rates ресемплируются, а проектная длительность обрезает общий микс. `fade_in_frames`, `fade_out_frames`, `role` и `audio_ducking` задают fade и ducking музыки под дорожкой `role: voice`. Для voice-led проекта можно добавить `"audio_master": true`: финальный микс проходит через существующий `master_audio.py` один раз; результат проверяется до замены временного рендера. В `scene_audio: auto` embedded audio сохраняется, если общий микс не задан; `include` смешивает их явно, `mute` удаляет.
 
-Доступны размеры с чётными шириной/высотой и FPS 24, 25, 30, 50, 60. Исходные материалы должны находиться в каталоге проекта и всегда только читаются. Пропущенные хвосты видеосцен удерживаются последним кадром, а не становятся чёрными. Для нескольких видео FFmpeg один раз нормализует и собирает финальную ленту; одиночный совместимый H.264 файл копируется без повторного кодирования.
+## Профиль бренда и темы
+
+`fabric.py style-profile --brand <slug> --reference <analysis.json>` добавляет измеренную палитру и темп сцен к существующему `workspace/brands/<slug>/brand.json`. Повторите `--reference` для нескольких референсов. Типографика, камера, эффекты, музыка и CTA остаются `pending_agent_review`, пока их не проверят по кадрам. Команда `fabric.py topic add --brand <slug> --title ...` записывает опубликованную тему; `fabric.py topic list --brand <slug>` показывает реестр. Просмотры и удержание вводятся как `--statistics` только при наличии реальных данных.
+
+## Производительность, отмена и QC
+
+`--performance low|balanced|high|auto` выбирает профиль рендера. `--quick-preview` пишет отдельный MP4 в `.fabric/preview/quick-preview.mp4` и не заменяет финальный мастер. В любой момент активный проект можно отменить через `fabric.py cancel --project <folder>`; остановка проверяет владельца процесса и затрагивает только его дерево, сохраняя завершённые сцены кэша. После сборки `.fabric/quality-report.json` содержит FFprobe-проверки и контактный лист из итогового видео. Контактный лист — материал для визуального просмотра; `visual_review_status` остаётся `pending_visual_inspection`, пока агент не осмотрит его.
+
+Доступны чётные размеры и FPS 24, 25, 30, 50, 60. Исходные материалы должны находиться в каталоге проекта и всегда только читаются. HyperFrames HTML-композиция сверяется с разрешением и длительностью сцены до рендера; Remotion получает explicit fps/canvas/frames overrides. Для нескольких сцен FFmpeg один раз нормализует и собирает финальную ленту; одиночный совместимый H.264 файл копируется без повторного кодирования.
 
 ## Предпросмотр, эффекты и навыки
 
-Для одной HyperFrames/Remotion композиции используется соответствующий Studio/preview. Hybrid preview собирает итоговый файл локально и открывает его как видео; общего интерактивного таймлайна двух Studio в текущей версии нет. Перед экспортом adapter выполняет официальный `hyperframes lint --json`; рендерер повторяет lint перед захватом. Полный `hyperframes check --json` запускается отдельно для browser, layout, motion и WCAG проверки, так как этот проход использует отдельную Chrome GPU-пробу.
+Для одной HyperFrames/Remotion композиции используется соответствующий Studio/preview. Hybrid preview собирает локальное видео; общего интерактивного таймлайна двух Studio в текущей версии нет. Перед экспортом adapter выполняет официальный `hyperframes lint --json`; композиции сверяются с canvas и длительностью кадрами. Установщик копирует закреплённый GSAP и лицензию из локального npm-пакета в демо-проекты; Google Fonts заменены локальными системными fallback-ами, поэтому сами demos не требуют внешнего CDN во время рендера. Полный `hyperframes check --json` запускается отдельно для browser, layout, motion и WCAG проверок.
 
 Инструкция Codex находится в `.agents/skills/reels-fabric-hyperframes/SKILL.md`; она адаптирует официальный workflow и запрещает отключённый таймлайн, wall-clock анимации и несанкционированные облачные функции. В `.agents/skills/` также установлены девять официальных навыков HyperFrames с исходника `heygen-com/hyperframes` на `v0.10.43`: `hyperframes`, `hyperframes-cli`, `hyperframes-registry`, `media-use`, `figma`, `slideshow`, `remotion-to-hyperframes`, `reverse-any-video` и `style-sampling`. `.agents/.skill-lock.json` хранит источник, тег и контрольные хеши установленных файлов.
 
@@ -82,11 +99,15 @@ npx skills@1.5.13 add https://github.com/heygen-com/hyperframes#v0.10.43 --skill
 
 ## Известные границы
 
-- Установщик пропускает HyperFrames при Node ниже 22.19 и не обновляет системный Node автоматически.
+- Установщик пропускает HyperFrames при Node ниже 22.19 и выводит инструкцию по установке Node.js LTS; Remotion продолжает работать.
 - `python fabric.py browser ensure` устанавливает закреплённый headless shell; после установки он имеет приоритет над системным Chrome/Edge. Если загрузка недоступна, adapter пробует найденный системный браузер.
 - Официальный registry и захват URL требуют доступа к интернету; рендер локальных проектов выполняется на компьютере.
-- Официальные HTML-шаблоны HyperFrames подключают GSAP 3.15.0 с jsDelivr; если нужен полностью офлайн-рендер, композиции должны использовать доступную локальную копию GSAP с соблюдением его лицензии.
+- Для пользовательских полностью офлайн-проектов держите GSAP, шрифты и медиа в папке самого проекта; setup локализует GSAP demos, но не копирует неизвестные шрифты пользователя.
 - Полноэкранная Remotion-сцена в новом таймлайне должна ссылаться на композицию, зарегистрированную в настроенном `runtime/remotion/src/Root.tsx`. Voiceover jobs продолжают использовать прежний Remotion workflow.
-- Hybrid assembler принимает общую аудиодорожку из `audio_tracks`, не переносит аудио каждой сцены отдельно и пока соединяет полноэкранные сцены жёсткими стыками. Сложный переход можно включить в саму HyperFrames композицию.
+- Старые voiceover jobs по умолчанию остаются на Remotion. Гибридный движок выбирается через frame-based проект; автоматический перевод старого `job.json` в универсальный timeline ещё не реализован.
 - Автоматический выбор референсной стилистики и достоверный аудит каждого текста/лица остаются задачей агента после просмотра измеренных кадров. Не создаются выдуманные аудиоэффекты, captions или результаты QC.
+
+### Результат проверки этой рабочей копии — 14.12.2026
+
+Node.js 24.11.1, HyperFrames 0.10.43 и системный Chrome обнаружены. В этой Windows-среде официальный рендер проектов `motion-demo`, `hybrid-demo` и `catalog-demo` останавливается на `Starting frame capture` / `Measuring capture speed`: GPU probe Chrome не отвечает за 15 секунд. `python fabric.py browser ensure` не смог получить управляемый headless shell при ограниченном доступе к сети. Полный MP4 этих проектов не создан; считать их рендеры успешными нельзя. Каталожные композиции приведены к полному HTML-документу, а `data-chart` использует локальные системные шрифты. Повторная строгая проверка `chromatic-radial-split`, `carousel-orbit-1` и `data-chart` не обнаружила lint errors; у `carousel-orbit-1` остаются предупреждения о размере файла и вложенной структуре, у `data-chart` — о размере файла. `--strict-all` остановится на этих предупреждениях. В гибридном демо отдельно получен и проверен FFprobe трёхсекундный сегмент Remotion `examples/hyperframes/hybrid-demo/.fabric/cache/scenes/remotion-intro-87e8dfa23f6e804c67f854bd7be89045d4baa28d31d3124dc8820c097abe606a.mp4` (H.264, 1080×1920, 30 fps, 90 кадров). Для повторной полной проверки сначала запустите `python fabric.py browser ensure`, затем команды рендера из раздела «Примеры» и проверьте итоговый MP4 через FFprobe.
 

@@ -121,7 +121,7 @@ $hyperframesPackage = Join-Path $hyperframesDir "package.json"
 $hyperframesNodeVersion = [version]((Invoke-Native $nodeCmd @("--version")).Output[0].TrimStart("v"))
 $hyperframesMinimumNode = [version]$hyperframesManifest.minimum_node
 if ($hyperframesNodeVersion -lt $hyperframesMinimumNode) {
-    Write-Warning "HyperFrames пропущен: требуется Node.js $hyperframesMinimumNode+, установлен $hyperframesNodeVersion. Reels Fabric/Remotion продолжит устанавливаться как раньше."
+    Write-Warning "HyperFrames пропущен: требуется Node.js $hyperframesMinimumNode+, установлен $hyperframesNodeVersion. Установите актуальный Node.js LTS с https://nodejs.org/, откройте новый PowerShell и повторно запустите setup.ps1. Reels Fabric/Remotion продолжит устанавливаться как раньше."
 } else {
     try {
         New-Item -ItemType Directory -Force -Path $hyperframesDir | Out-Null
@@ -130,23 +130,31 @@ if ($hyperframesNodeVersion -lt $hyperframesMinimumNode) {
             if ($existingHyperframesPackage.name -ne "reals-fabric-hyperframes") {
                 throw "Каталог $hyperframesDir уже содержит другой npm-проект; оставьте его нетронутым и установите HyperFrames отдельно."
             }
-            if ($existingHyperframesPackage.dependencies.hyperframes -ne $hyperframesManifest.version) {
-                throw "Версия HyperFrames в $hyperframesPackage отличается от закреплённой $($hyperframesManifest.version); проверьте файл вручную."
+            if ($existingHyperframesPackage.dependencies.hyperframes -ne $hyperframesManifest.version -or
+                ($existingHyperframesPackage.dependencies.gsap -and $existingHyperframesPackage.dependencies.gsap -ne $hyperframesManifest.gsap_version)) {
+                throw "Версии HyperFrames/GSAP в $hyperframesPackage отличаются от закреплённых; проверьте файл вручную."
+            }
+            if (-not $existingHyperframesPackage.dependencies.gsap) {
+                $existingHyperframesPackage.dependencies | Add-Member -NotePropertyName gsap -NotePropertyValue ([string]$hyperframesManifest.gsap_version)
+                $existingHyperframesPackage | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $hyperframesPackage -Encoding utf8
             }
         } else {
             $hyperframesPackageData = @{
                 name = "reals-fabric-hyperframes"
                 version = "1.0.0"
                 private = $true
-                dependencies = @{ hyperframes = [string]$hyperframesManifest.version }
+                dependencies = @{ hyperframes = [string]$hyperframesManifest.version; gsap = [string]$hyperframesManifest.gsap_version }
             } | ConvertTo-Json -Depth 8
             Set-Content -LiteralPath $hyperframesPackage -Value $hyperframesPackageData -Encoding utf8
         }
         $hyperframesInstalledPackage = Join-Path $hyperframesDir "node_modules\hyperframes\package.json"
+        $gsapInstalledPackage = Join-Path $hyperframesDir "node_modules\gsap\package.json"
         $installHyperframes = $true
         if (Test-Path -LiteralPath $hyperframesInstalledPackage) {
             $installedHyperframes = Get-Content -LiteralPath $hyperframesInstalledPackage -Raw | ConvertFrom-Json
-            if ($installedHyperframes.version -eq $hyperframesManifest.version) { $installHyperframes = $false }
+            $installedGsap = if (Test-Path -LiteralPath $gsapInstalledPackage) { Get-Content -LiteralPath $gsapInstalledPackage -Raw | ConvertFrom-Json } else { $null }
+            if ($installedHyperframes.version -eq $hyperframesManifest.version -and
+                $installedGsap.version -eq $hyperframesManifest.gsap_version) { $installHyperframes = $false }
         }
         if ($installHyperframes) {
             Push-Location $hyperframesDir
@@ -164,11 +172,57 @@ if ($hyperframesNodeVersion -lt $hyperframesMinimumNode) {
         $env:PUPPETEER_CACHE_DIR = Join-Path $env:HYPERFRAMES_CACHE_DIR "puppeteer"
         $env:HYPERFRAMES_FFMPEG_PATH = $ffmpegExe
         $env:HYPERFRAMES_FFPROBE_PATH = $ffprobeExe
-        Write-Host "HyperFrames использует собственный Chromium cache: $($env:PUPPETEER_CACHE_DIR). Для проверки/установки браузера выполните python fabric.py browser ensure."
+        $gsapSource = Join-Path $hyperframesDir "node_modules\gsap\dist\gsap.min.js"
+        $gsapPackage = Get-Content -LiteralPath $gsapInstalledPackage -Raw | ConvertFrom-Json
+        $gsapReadme = Join-Path $hyperframesDir "node_modules\gsap\README.md"
+        if (-not (Test-Path -LiteralPath $gsapSource) -or -not (Test-Path -LiteralPath $gsapReadme) -or
+            $gsapPackage.version -ne $hyperframesManifest.gsap_version) { throw "Не найдены закреплённый GSAP и его original license/attribution notice после npm install." }
+        $vendorTargets = @(
+            "examples\hyperframes\motion-demo\assets\vendor",
+            "examples\hyperframes\hybrid-demo\assets\vendor",
+            "examples\hyperframes\catalog-demo\assets\vendor"
+        )
+        foreach ($relative in $vendorTargets) {
+            $vendor = Join-Path $PSScriptRoot $relative
+            New-Item -ItemType Directory -Force -Path $vendor | Out-Null
+            Copy-Item -LiteralPath $gsapSource -Destination (Join-Path $vendor "gsap.min.js") -Force
+            Copy-Item -LiteralPath $gsapReadme -Destination (Join-Path $vendor "GSAP-README-LICENSE.md") -Force
+        }
+        Write-Host "OK: GSAP $($hyperframesManifest.gsap_version) скопирован локально вместе с лицензией во все HyperFrames demos."
+        $hfCli = Join-Path $hyperframesDir "node_modules\hyperframes\bin\hyperframes.mjs"
+        $browserResult = Invoke-Native $nodeCmd @($hfCli, "browser", "ensure")
+        if ($browserResult.ExitCode -eq 0) {
+            $browserResult.Output | ForEach-Object { Write-Host $_ }
+        } else {
+            Write-Warning "Не удалось установить HyperFrames Chromium сейчас. Повторите после подключения сети: python fabric.py browser ensure. $($browserResult.Output -join ' ')"
+        }
+        Write-Host "HyperFrames cache: $($env:PUPPETEER_CACHE_DIR)"
     } catch {
-        Write-Warning "HyperFrames не установлен: $($_.Exception.Message). Текущий Remotion-пайплайн остаётся доступен."
+        Write-Warning "Настройка HyperFrames не завершена: $($_.Exception.Message). Текущий Remotion-пайплайн остаётся доступен."
     }
 }
+
+$requiredSkills = @("hyperframes", "hyperframes-cli", "hyperframes-registry", "media-use", "figma", "slideshow",
+    "remotion-to-hyperframes", "reverse-any-video", "style-sampling")
+$skillRoot = Join-Path $PSScriptRoot ".agents\skills"
+$skillLockPath = Join-Path $PSScriptRoot ".agents\.skill-lock.json"
+if (-not (Test-Path -LiteralPath $skillLockPath)) { throw "Нет .agents/.skill-lock.json; официальный набор HyperFrames Skills не закреплён." }
+$skillLock = Get-Content -LiteralPath $skillLockPath -Raw | ConvertFrom-Json
+$missingSkills = @()
+foreach ($skillName in $requiredSkills) {
+    $entry = $skillLock.skills.PSObject.Properties[$skillName]
+    $skillFile = Join-Path (Join-Path $skillRoot $skillName) "SKILL.md"
+    if (-not $entry -or $entry.Value.ref -ne "v$($hyperframesManifest.version)" -or -not (Test-Path -LiteralPath $skillFile)) {
+        $missingSkills += $skillName
+    }
+}
+if ($missingSkills.Count) {
+    throw "Отсутствуют/не закреплены официальные Skills: $($missingSkills -join ', '). Переустановите из корня проекта: npx skills@1.5.13 add https://github.com/heygen-com/hyperframes#v0.10.43 --skill hyperframes --skill hyperframes-cli --skill hyperframes-registry --skill media-use --skill figma --skill slideshow --skill remotion-to-hyperframes --skill reverse-any-video --skill style-sampling --agent universal --copy --full-depth --yes"
+}
+if (-not (Test-Path -LiteralPath (Join-Path $skillRoot "reels-fabric-hyperframes\SKILL.md"))) {
+    throw "Нет локального workflow .agents/skills/reels-fabric-hyperframes/SKILL.md"
+}
+Write-Host "OK: девять HyperFrames Agent Skills закреплены на $($hyperframesManifest.version)"
 
 $selection = Get-PythonSelection
 $pythonCommand = @($selection.Path)

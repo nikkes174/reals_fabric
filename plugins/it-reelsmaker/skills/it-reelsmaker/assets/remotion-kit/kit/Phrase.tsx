@@ -150,6 +150,9 @@ export const phraseGap = (smallSize: number): number => Math.round(Math.min(25, 
  *  in document.fonts and the face count stops growing (3 checks in a row, 60 ms apart), at most 5 s; the render is held
  *  with delayRender. Without a family list we wait until the total number of loaded faces stops growing. */
 const fontsOk = new Set<string>();
+const SYSTEM_FONTS = new Set(["arial", "calibri", "cambria", "candara", "consolas", "courier new", "georgia", "helvetica", "lucida console", "segoe ui", "tahoma", "times new roman", "trebuchet ms", "verdana", "serif", "sans-serif", "monospace", "system-ui"]);
+const isSystemFont = (family: string): boolean =>
+  SYSTEM_FONTS.has(family.replace(/["']/g, "").split(",")[0].trim().toLowerCase());
 const familyFaces = (fam: string): number => {
   let n = 0;
   const want = fam.replace(/["']/g, "").trim();
@@ -167,7 +170,9 @@ const allFaces = (): number => {
 };
 
 export const useFontsLoaded = (families: string[] = []): boolean => {
-  const fontSet = Array.from(new Set(families.filter(Boolean))).sort().join("|") || "*";
+  const requested = Array.from(new Set(families.filter(Boolean)));
+  const custom = requested.filter((family) => !isSystemFont(family));
+  const fontSet = custom.length ? custom.sort().join("|") : requested.length ? "@system" : "*";
   const [ready, setReady] = useState(() => fontsOk.has(fontSet));
   const [handle] = useState(() => (fontsOk.has(fontSet) ? null : delayRender(`kit: fonts ${fontSet} for text width measurement`)));
   const cleared = useRef(false);
@@ -180,7 +185,7 @@ export const useFontsLoaded = (families: string[] = []): boolean => {
     const fams = fontSet === "*" ? [] : fontSet.split("|");
     const tick = () => {
       if (!alive) return;
-      const counts = fams.length ? fams.map(familyFaces) : [allFaces()];
+      const counts = fontSet === "@system" ? [1] : fams.length ? fams.map(familyFaces) : [allFaces()];
       const n = counts.reduce((a, b) => a + b, 0);
       stable = document.fonts.status === "loaded" && counts.every((x) => x > 0) && n === last ? stable + 1 : 0;
       last = n;

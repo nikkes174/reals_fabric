@@ -409,7 +409,7 @@ def test_speech_in_a_window_is_the_same_from_the_cache_and_fresh(project):
     assert cands(cached, "speech") == cands(fresh, "speech")
 
 
-def test_another_face_model_of_the_same_size_measures_again(project, tmp_path):
+def test_another_face_model_of_the_same_size_measures_again(project, tmp_path, monkeypatch):
     import picture
     clip = shot(project, "c.mp4", dur=2.0)
     a, b = tmp_path / "a" / "m.onnx", tmp_path / "b" / "m.onnx"
@@ -417,6 +417,9 @@ def test_another_face_model_of_the_same_size_measures_again(project, tmp_path):
         p.parent.mkdir()
         p.write_bytes(fill * 1000)
     import faces as fc
+    # This test exercises the cache fingerprint, not the detector. The model files are
+    # synthetic, so make capability discovery succeed without requiring OpenCV.
+    monkeypatch.setattr(fc, "available", lambda: (True, "test detector"))
     keys = []
     for m in (a, b):
         fc.MODEL = str(m)

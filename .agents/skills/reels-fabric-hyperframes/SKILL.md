@@ -12,7 +12,10 @@ Use the official HyperFrames CLI pinned by `config/hyperframes.dependencies.json
 - Keep existing Reels, voiceover, subtitles, ReelKit, and brand-profile jobs on the current Remotion pipeline (`fabric.py inspect/plan/render --job …`).
 - Use `fabric.py motion --id <id>` for a new motion-graphics project.
 - Use a `fabric.timeline.json` project for per-scene Remotion, HyperFrames, source video, and transparent HyperFrames overlay clips.
-- Use `fabric.py reference --video <file>` for local technical measurements, then inspect the frames yourself before writing a storyboard.
+- Use `fabric.py reference --video <file>` to create a hash-keyed package with metadata, cuts, keyframes, transition frames, audio, transcript status, storyboard, and a contact sheet. Add `--export` to create a ZIP; include audio only with `--include-audio`.
+- Treat measurements as measurements. Read the extracted frames before describing style, type, camera motion, transitions, or music accents; leave unsupported observations marked unknown.
+- Add reference-derived style measurements to the existing brand with `fabric.py style-profile --brand <slug> --reference <analysis.json>`; repeat `--reference` for more samples. The command preserves the current `brand.json` and leaves unreviewed visual fields pending.
+- Track prior subjects through `fabric.py topic add/list --brand <slug>`. Add statistics only if the user supplied measured values.
 - Use `fabric.py website --url <url> --project <folder>` only when the user supplies or approves that site URL. Keep login cookies, credentials, and private local pages out of external tools.
 - Use `fabric.py effects` to search the live official registry. Install a selected official item with `fabric.py effects --add <registry-id> --project <folder>`; do not invent a substitute for an available registry component.
 
@@ -24,8 +27,12 @@ Use the official HyperFrames CLI pinned by `config/hyperframes.dependencies.json
 - Make every visible state a function of timeline time. Do not use wall-clock timers, unseeded randomness, network requests, or infinite animation loops.
 - Follow the official composition format, lint, and render checks: <https://hyperframes.heygen.com/introduction> and <https://hyperframes.heygen.com/catalog/blocks/data-chart>.
 - Add local asset dependencies to each scene's `assets` list so only affected scene cache entries are invalidated.
+- Cache keys recursively include local HTML/CSS/JS imports and project lock files; keep dynamically loaded assets in the scene's `assets` list.
 - In a mixed project, put shared music/voiceover in `audio_tracks`; scene audio is not mixed by the Reels Fabric hybrid assembler. Transparent overlays render to WebM with alpha; never use H.264 MP4 for alpha.
-- Preview HyperFrames scenes with `fabric.py preview --project <folder>`. A hybrid preview is assembled and opened as a local video; it is not an interactive HyperFrames Studio timeline.
+- Scene durations and all offsets are integer frames. Audio uses a 48 kHz sample delay, optional per-track fades and voice-led music ducking. Central mastering runs once after the mix.
+- Short source videos require `hold_last_frame: true`; longer sources require `trim_source: true`. A transition explicitly overlaps adjacent scenes, and the timeline duration counts the overlap once.
+- Preview with `fabric.py preview --project <folder>` or `fabric.py render --project <folder> --quick-preview`; quick preview writes to `.fabric/preview/` instead of replacing the final master. Cancel only the owner process tree with `fabric.py cancel --project <folder>`.
+- After rendering, inspect `.fabric/quality-report.json` and its contact sheet. FFprobe confirms technical metadata, not visual quality.
 
 ## Skills and services
 

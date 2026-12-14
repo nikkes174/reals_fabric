@@ -138,9 +138,12 @@ def create_website_capture(url: str, project: Path) -> str:
     return result
 
 
-def run_project(project: Path, engine: str | None = None, selected_scenes: list[str] | None = None) -> Path:
-    return HybridRenderer(project, engine_override=engine).render(selected=selected_scenes)
+def run_project(project: Path, engine: str | None = None, selected_scenes: list[str] | None = None,
+                *, output_override: Path | None = None, performance: str = "balanced") -> Path:
+    return HybridRenderer(project, engine_override=engine).render(selected=selected_scenes,
+                                                                  output_override=output_override,
+                                                                  performance=performance)
 
 
-def run_reference(video: Path) -> Path:
-    return analyze_reference(video)
+def run_reference(video: Path, *, export: bool = False, include_audio: bool = False) -> Path:
+    return analyze_reference(video, export=export, include_audio=include_audio)

@@ -9,13 +9,7 @@ import contextlib, importlib, json, math, os, re, shutil, subprocess, sys, tempf
 from pathlib import Path
 
 SKILL = Path(__file__).resolve().parent.parent
-# The adapter keeps FFmpeg private to this checkout. Add it before any tool lookup so
-# legacy scripts and the subprocesses they spawn all inherit the same local binaries.
 _LOCAL_FFMPEG_BIN = SKILL.parents[3] / "runtime" / "tools" / "ffmpeg" / "bin"
-if _LOCAL_FFMPEG_BIN.is_dir():
-    os.environ["PATH"] = str(_LOCAL_FFMPEG_BIN) + os.pathsep + os.environ.get("PATH", "")
-    os.environ.setdefault("FFMPEG_BINARY", str(_LOCAL_FFMPEG_BIN / "ffmpeg.exe"))
-    os.environ.setdefault("FFPROBE_BINARY", str(_LOCAL_FFMPEG_BIN / "ffprobe.exe"))
 DEFAULTS_FILE = SKILL / "assets" / "reel-defaults.json"
 # A personal copy of the skill can keep its own defaults next to the shared ones (deep-merged on top);
 # the published plugin has no such file.
@@ -1028,10 +1022,22 @@ def budget(duration, settings, doc):
 
 # --- Media ------------------------------------------------------------------------------------------------
 
+def local_media_tool(tool):
+    """Resolve FFmpeg inside this checkout without changing process-wide PATH."""
+    name = Path(str(tool)).stem.lower()
+    if name not in {"ffmpeg", "ffprobe"}:
+        return str(tool)
+    suffix = ".exe" if os.name == "nt" else ""
+    candidate = _LOCAL_FFMPEG_BIN / (name + suffix)
+    return str(candidate) if candidate.is_file() else str(tool)
+
+
 def local_media_args(args):
     """Limit media inputs to file/pipe; lavfi inputs have no file protocol options."""
     args = [str(a) for a in args]
     tool = Path(args[0]).stem.lower()
+    if tool in {"ffmpeg", "ffprobe"}:
+        args[0] = local_media_tool(args[0])
     if tool == "ffprobe":
         return [args[0], "-protocol_whitelist", "file,pipe", *args[1:]]
     if tool != "ffmpeg":

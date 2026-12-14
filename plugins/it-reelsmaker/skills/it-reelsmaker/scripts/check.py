@@ -17,7 +17,7 @@ import argparse, subprocess, sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from reels_common import edit_dir, project_root, utf8_stdio
+from reels_common import edit_dir, local_media_args, project_root, utf8_stdio
 
 HERE = Path(__file__).resolve().parent
 SHEET_FRAMES = 12  # 6 x 2, as the contact sheet of SKILL.md step 9
@@ -41,8 +41,8 @@ def step(name, cmd, skipped=None, empty=None):
 
 
 def duration(path):
-    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1",
-                        str(path)], capture_output=True, text=True)
+    r = subprocess.run(local_media_args(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                         "-of", "default=nw=1:nk=1", str(path)]), capture_output=True, text=True)
     try:
         return float(r.stdout.strip())
     except ValueError:
@@ -58,8 +58,8 @@ def contact_sheet(render, out):
         return "contact sheet", "FAIL"
     out.parent.mkdir(parents=True, exist_ok=True)
     print(f"\n=== contact sheet: {SHEET_FRAMES} frames of {render} -> {out}", flush=True)
-    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(render), "-vf",
-                        f"fps={SHEET_FRAMES / d:.6f},scale=200:356,tile=6x2", "-frames:v", "1", str(out)])
+    r = subprocess.run(local_media_args(["ffmpeg", "-v", "error", "-y", "-i", str(render), "-vf",
+                                         f"fps={SHEET_FRAMES / d:.6f},scale=200:356,tile=6x2", "-frames:v", "1", str(out)]))
     return "contact sheet", "ok" if r.returncode == 0 and out.is_file() else "FAIL"
 
 

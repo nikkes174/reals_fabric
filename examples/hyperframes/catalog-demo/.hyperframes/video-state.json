@@ -1,7 +1,7 @@
 {
   "version": 1,
   "historyId": "00fde672-c2ca-4513-839b-79481d634eb7",
-  "currentRevision": "b66abac0-b2ae-47db-99fd-d27538dde38b",
+  "currentRevision": "5523da9a-dd6c-4bee-bb64-dc7186ef0d7a",
   "pendingChanges": false,
   "files": {
     "AGENTS.md": {
@@ -17,8 +17,8 @@
       "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\d3\\d3dce96ddea236fcaa75f070ce6d8776ffbedc700d729c8e412c314ec6c15d89"
     },
     "index.html": {
-      "hash": "a35377c9ff2d5da65016adf630765a6818d5faa08e8cb7f2820460e0ac7057b8",
-      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\a3\\a35377c9ff2d5da65016adf630765a6818d5faa08e8cb7f2820460e0ac7057b8"
+      "hash": "d74b509fef4d2c87977e8d0226c7bc06c41eca7853b13c3e0f13d1c9060bc5b4",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\d7\\d74b509fef4d2c87977e8d0226c7bc06c41eca7853b13c3e0f13d1c9060bc5b4"
     },
     "meta.json": {
       "hash": "9befa4fc1a41ba6aacc127b2e04bd39c347fd689a3b165b74c2dbd58729f2b41",
@@ -29,8 +29,8 @@
       "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\07\\0786446079bdd79a616e99faa88df03d56b1458c9d8e3b69baa447107aa49392"
     },
     "compositions/chromatic-radial-split.html": {
-      "hash": "7ced9e0002160371c4381963cec481bc2497afaef29617f94f147e8f97b16a02",
-      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\7c\\7ced9e0002160371c4381963cec481bc2497afaef29617f94f147e8f97b16a02"
+      "hash": "239eaec3ce87643e26dc263b2401a65ef4fb4b585874e875e1879489e551d26c",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\23\\239eaec3ce87643e26dc263b2401a65ef4fb4b585874e875e1879489e551d26c"
     },
     "hyperframes.lock.json": {
       "hash": "bf8241dc0f1f046f79cf893b6ce83e0a83ce1bdcf4ecd27606ccc57a7de36a3e",
@@ -133,12 +133,28 @@
       "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\4d\\4ddd90caa12fe2bd42a344acda201cca5cd718a171ae77012fe97cf4d196cf51"
     },
     "compositions/carousel-orbit-1.html": {
-      "hash": "f2a880dd36a553ba33151998aa20aee34d19cacf3d1d6ffaed47915f2cabbea3",
-      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\f2\\f2a880dd36a553ba33151998aa20aee34d19cacf3d1d6ffaed47915f2cabbea3"
+      "hash": "cbaa5ffeea7d77d7c14ad0dc1184d50734dcc75f4ef8a55d56fb5fc13a6cc286",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\cb\\cbaa5ffeea7d77d7c14ad0dc1184d50734dcc75f4ef8a55d56fb5fc13a6cc286"
     },
     "compositions/data-chart.html": {
-      "hash": "de7c99255100819cc38ed0207a74cfa8736cf31e0dea941e3380430777ae6a5c",
-      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\de\\de7c99255100819cc38ed0207a74cfa8736cf31e0dea941e3380430777ae6a5c"
+      "hash": "2fa947ac1b9cb5055477856e0e440fd0a84b8451ce8b78c8654531bc599d03ba",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\2f\\2fa947ac1b9cb5055477856e0e440fd0a84b8451ce8b78c8654531bc599d03ba"
+    },
+    "fabric.timeline.json": {
+      "hash": "c53670530009f27329b3d635f0415dab4e33f7484a56c62d20705cbcd9995f6e",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\c5\\c53670530009f27329b3d635f0415dab4e33f7484a56c62d20705cbcd9995f6e"
+    },
+    "README.ru.md": {
+      "hash": "e48c1bd8881e8ad3dc24c6d2eda228f2cf503bcd1b6105874c78827382242b7b",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\e4\\e48c1bd8881e8ad3dc24c6d2eda228f2cf503bcd1b6105874c78827382242b7b"
+    },
+    "assets/vendor/gsap.min.js": {
+      "hash": "92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\92\\92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb"
+    },
+    "assets/vendor/GSAP-README-LICENSE.md": {
+      "hash": "66a79667b0538b19634b5a000a9a3debe588c98d390424e73e5d4de847270828",
+      "content": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\66\\66a79667b0538b19634b5a000a9a3debe588c98d390424e73e5d4de847270828"
     }
   },
   "revisions": {
@@ -304,6 +320,49 @@
         "hyperframes.lock.json": {
           "before": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\00\\00d3e3d301d3ef9e6776ddbba2e82d9033f36615d0bdb55518a5dac0591d5db6",
           "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\bf\\bf8241dc0f1f046f79cf893b6ce83e0a83ce1bdcf4ecd27606ccc57a7de36a3e"
+        }
+      }
+    },
+    "5523da9a-dd6c-4bee-bb64-dc7186ef0d7a": {
+      "actor": {
+        "kind": "outside",
+        "name": "Outside"
+      },
+      "label": "Changed outside the app",
+      "startedAt": 1797249519580,
+      "endedAt": 1797249519633,
+      "files": {
+        "assets/vendor/GSAP-README-LICENSE.md": {
+          "before": null,
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\66\\66a79667b0538b19634b5a000a9a3debe588c98d390424e73e5d4de847270828"
+        },
+        "assets/vendor/gsap.min.js": {
+          "before": null,
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\92\\92bb9a96476f983d212a2bc4f54c889039c1696dd4461d40a736860938570fbb"
+        },
+        "compositions/carousel-orbit-1.html": {
+          "before": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\f2\\f2a880dd36a553ba33151998aa20aee34d19cacf3d1d6ffaed47915f2cabbea3",
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\cb\\cbaa5ffeea7d77d7c14ad0dc1184d50734dcc75f4ef8a55d56fb5fc13a6cc286"
+        },
+        "compositions/chromatic-radial-split.html": {
+          "before": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\7c\\7ced9e0002160371c4381963cec481bc2497afaef29617f94f147e8f97b16a02",
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\23\\239eaec3ce87643e26dc263b2401a65ef4fb4b585874e875e1879489e551d26c"
+        },
+        "compositions/data-chart.html": {
+          "before": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\de\\de7c99255100819cc38ed0207a74cfa8736cf31e0dea941e3380430777ae6a5c",
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\2f\\2fa947ac1b9cb5055477856e0e440fd0a84b8451ce8b78c8654531bc599d03ba"
+        },
+        "fabric.timeline.json": {
+          "before": null,
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\c5\\c53670530009f27329b3d635f0415dab4e33f7484a56c62d20705cbcd9995f6e"
+        },
+        "index.html": {
+          "before": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\a3\\a35377c9ff2d5da65016adf630765a6818d5faa08e8cb7f2820460e0ac7057b8",
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\d7\\d74b509fef4d2c87977e8d0226c7bc06c41eca7853b13c3e0f13d1c9060bc5b4"
+        },
+        "README.ru.md": {
+          "before": null,
+          "after": "C:\\Users\\pride\\Desktop\\python\\reals_fabric\\runtime\\hyperframes\\cache\\history\\00fde672-c2ca-4513-839b-79481d634eb7\\blobs\\e4\\e48c1bd8881e8ad3dc24c6d2eda228f2cf503bcd1b6105874c78827382242b7b"
         }
       }
     }

@@ -15,7 +15,8 @@ def test_report_lists_every_check_and_reads_the_remotion_project(project):
         assert n in names, n
     pinned = names["@remotion packages = remotion version"]
     assert not pinned["ok"] and "@remotion/cli" in pinned["found"]  # a caret range and a different version
-    assert (r.returncode == 0) == doc["ok"] == HAS_FFMPEG
+    assert (r.returncode == 0) == doc["ok"]
+    assert names["ffmpeg"]["ok"] == HAS_FFMPEG
 
 
 def test_fix_hints_name_the_real_script_paths(project):
