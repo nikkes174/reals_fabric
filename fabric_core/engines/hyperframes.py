@@ -108,6 +108,9 @@ class HyperFramesEngine:
         try:
             environment = os.environ.copy()
             environment["HYPERFRAMES_NO_TELEMETRY"] = "1"
+            if "--browser-gpu=false" in args or "--no-browser-gpu" in args:
+                environment["PRODUCER_BROWSER_GPU_MODE"] = "software"
+                environment["PRODUCER_DISABLE_GPU"] = "true"
             cache_dir = self.install_dir / "cache"
             config_dir = self.install_dir / "config"
             cache_dir.mkdir(parents=True, exist_ok=True)
@@ -242,7 +245,7 @@ class HyperFramesEngine:
                 "--quality", {"low": "draft", "balanced": "looks", "auto": "looks", "high": "delivery"}.get(options.get("performance"), "looks")]
         performance = options.get("performance", "balanced")
         if performance == "low":
-            args += ["--no-browser-gpu", "--workers=1", "--low-memory-mode"]
+            args += ["--browser-gpu=false", "--workers=1", "--low-memory-mode"]
         elif performance == "high":
             args += ["--workers=2"]
         else:
