@@ -245,9 +245,13 @@ class HyperFramesEngine:
                 "--quality", {"low": "draft", "balanced": "looks", "auto": "looks", "high": "delivery"}.get(options.get("performance"), "looks")]
         performance = options.get("performance", "balanced")
         if performance == "low":
-            args += ["--browser-gpu=false", "--workers=1", "--low-memory-mode"]
+            args += ["--no-browser-gpu", "--workers=1", "--low-memory-mode"]
         elif performance == "high":
             args += ["--workers=2"]
+        elif os.environ.get("PRODUCER_BROWSER_GPU_MODE", "").strip().lower() == "software":
+            # Keep balanced scene quality while avoiding HyperFrames' auto GPU/worker probe on systems
+            # where Chrome's GPU process cannot start. This changes capture strategy, not the timeline.
+            args += ["--no-browser-gpu", "--workers=1", "--low-memory-mode"]
         else:
             args += ["--workers=auto"]
         if scene.get("kind", "video") == "overlay":
