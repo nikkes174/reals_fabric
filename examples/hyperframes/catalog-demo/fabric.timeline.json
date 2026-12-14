@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "project": "catalog-demo",
+  "mode": "motion",
+  "engine": "hyperframes",
+  "width": 1920,
+  "height": 1080,
+  "fps": 30,
+  "duration_frames": 750,
+  "scenes": [
+    {
+      "id": "chromatic-radial-split",
+      "engine": "hyperframes",
+      "kind": "video",
+      "composition": "compositions/chromatic-radial-split.html",
+      "duration_frames": 120
+    },
+    {
+      "id": "carousel-orbit-1",
+      "engine": "hyperframes",
+      "kind": "video",
+      "composition": "compositions/carousel-orbit-1.html",
+      "duration_frames": 180,
+      "assets": [
+        "assets/carousel-images/artist-bob-seger.jpg",
+        "assets/carousel-images/artist-dire-straits.jpg",
+        "assets/carousel-images/artist-faces.jpg",
+        "assets/carousel-images/artist-little-feat.jpg",
+        "assets/carousel-images/artist-north-mississippi-allstars.jpg",
+        "assets/carousel-images/artist-sea-level.jpg",
+        "assets/carousel-images/artist-taj-mahal.jpg",
+        "assets/carousel-images/artist-tool.jpg",
+        "assets/carousel-images/artist-van-morrison.jpg",
+        "assets/carousel-images/pl-10-songs.jpg",
+        "assets/carousel-images/pl-bangers.jpg",
+        "assets/carousel-images/pl-bhindi-bhagee.jpg",
+        "assets/carousel-images/pl-chb-2.jpg",
+        "assets/carousel-images/pl-chb.jpg",
+        "assets/carousel-images/pl-homework.jpg",
+        "assets/carousel-images/pl-sleeping.jpg",
+        "assets/carousel-images/pl-y2k.jpg",
+        "assets/carousel-images/track-back-together.jpg",
+        "assets/carousel-images/track-bitter-with-the-sweet.jpg",
+        "assets/carousel-images/track-cleaning-windows.jpg",
+        "assets/carousel-images/track-dixie-chicken-live-at-the-rainbow-theatre-london-u.jpg",
+        "assets/carousel-images/track-dweller-on-the-threshold.jpg",
+        "assets/carousel-images/track-far-east-man.jpg",
+        "assets/carousel-images/track-funky-shit.jpg"
+      ]
+    },
+    {
+      "id": "data-chart",
+      "engine": "hyperframes",
+      "kind": "video",
+      "composition": "compositions/data-chart.html",
+      "duration_frames": 450
+    }
+  ],
+  "output": "output/final.mp4"
+}

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=1080, height=1920" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      * { box-sizing: border-box; }
+      html, body { margin: 0; width: 1080px; height: 1920px; overflow: hidden; background: #091016; }
+      #root { position: relative; width: 100%; height: 100%; overflow: hidden; color: #f4f0e8;
+        background: radial-gradient(ellipse at 52% 22%, #293949 0, #111d27 35%, #091016 76%);
+        font-family: "Segoe UI", Arial, sans-serif; }
+      .grid { position: absolute; inset: 0; opacity: .13; background-image: linear-gradient(#c9d5df 1px, transparent 1px),
+        linear-gradient(90deg, #c9d5df 1px, transparent 1px); background-size: 72px 72px; }
+      .mark { position: absolute; top: 235px; left: 90px; width: 116px; height: 116px; border-radius: 34px;
+        display: grid; place-items: center; background: linear-gradient(145deg, #c7f36a, #78c987); color: #102014;
+        font-size: 52px; font-weight: 800; letter-spacing: -.08em; }
+      .eyebrow { position: absolute; top: 435px; left: 92px; color: #c7f36a; font-size: 22px; font-weight: 700;
+        letter-spacing: .2em; text-transform: uppercase; }
+      .title { position: absolute; top: 500px; left: 86px; width: 900px; font-size: 95px; font-weight: 700;
+        line-height: 1.02; letter-spacing: -.055em; }
+      .title span { color: #c7f36a; }
+      .subtitle { position: absolute; top: 735px; left: 92px; width: 825px; color: #b6c1c8; font-size: 32px; line-height: 1.35; }
+      .card { position: absolute; left: 84px; width: 912px; height: 174px; padding: 35px 40px; border-radius: 28px;
+        background: linear-gradient(110deg, rgba(42, 61, 74, .94), rgba(24, 38, 48, .92));
+        border: 1px solid rgba(210, 229, 240, .2); box-shadow: 0 24px 70px rgba(0, 0, 0, .25); }
+      .card-1 { top: 950px; } .card-2 { top: 1150px; } .card-3 { top: 1350px; }
+      .card .number { color: #c7f36a; font-size: 18px; font-weight: 700; letter-spacing: .16em; }
+      .card .label { margin-top: 12px; font-size: 34px; font-weight: 650; letter-spacing: -.02em; }
+      .cta { position: absolute; left: 92px; bottom: 170px; color: #c7f36a; font-size: 29px; font-weight: 700; letter-spacing: .02em; }
+      .rule { position: absolute; left: 92px; bottom: 135px; width: 530px; height: 2px; background: rgba(199, 243, 106, .6); transform-origin: left center; }
+      .clip { will-change: transform, opacity; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="motion-demo" data-start="0" data-duration="10" data-width="1080" data-height="1920">
+      <div class="grid" aria-hidden="true"></div>
+      <div id="mark" class="mark clip" data-start="0.25" data-duration="9.75" data-track-index="0">RF</div>
+      <div id="eyebrow" class="eyebrow clip" data-start="0.75" data-duration="9.25" data-track-index="1">REELS FABRIC · MOTION</div>
+      <h1 id="title" class="title clip" data-start="1" data-duration="8.8" data-track-index="2">Идея.<br /><span>Движение.</span><br />История.</h1>
+      <p id="subtitle" class="subtitle clip" data-start="1.55" data-duration="8.2" data-track-index="3">Локальное производство роликов с покадровой анимацией и редактируемыми сценами.</p>
+      <div id="card-1" class="card card-1 clip" data-start="2.3" data-duration="7.7" data-track-index="4"><div class="number">01 / SCRIPT</div><div class="label">Смысл в каждом кадре</div></div>
+      <div id="card-2" class="card card-2 clip" data-start="2.7" data-duration="7.3" data-track-index="5"><div class="number">02 / MOTION</div><div class="label">Точная анимация таймлайна</div></div>
+      <div id="card-3" class="card card-3 clip" data-start="3.1" data-duration="6.9" data-track-index="6"><div class="number">03 / DELIVERY</div><div class="label">Рендер на вашем компьютере</div></div>
+      <div id="cta" class="cta clip" data-start="7.2" data-duration="2.8" data-track-index="7">Создавайте видео локально</div>
+      <div id="rule" class="rule clip" data-start="7.2" data-duration="2.8" data-track-index="8"></div>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo("#mark", { opacity: 0, scale: .72, rotation: -8 }, { opacity: 1, scale: 1, rotation: 0, duration: .62, ease: "power3.out" }, .25);
+      tl.fromTo("#eyebrow", { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: .48, ease: "power2.out" }, .75);
+      tl.fromTo("#title", { opacity: 0, y: 38 }, { opacity: 1, y: 0, duration: .72, ease: "power3.out" }, 1);
+      tl.fromTo("#subtitle", { opacity: 0, y: 20 }, { opacity: 1, y: 0, duration: .5, ease: "power2.out" }, 1.55);
+      tl.fromTo("#card-1", { opacity: 0, x: 54, rotationY: -12 }, { opacity: 1, x: 0, rotationY: 0, duration: .62, ease: "power3.out" }, 2.3);
+      tl.fromTo("#card-2", { opacity: 0, x: 54, rotationY: -12 }, { opacity: 1, x: 0, rotationY: 0, duration: .62, ease: "power3.out" }, 2.7);
+      tl.fromTo("#card-3", { opacity: 0, x: 54, rotationY: -12 }, { opacity: 1, x: 0, rotationY: 0, duration: .62, ease: "power3.out" }, 3.1);
+      tl.fromTo("#cta", { opacity: 0, y: 14 }, { opacity: 1, y: 0, duration: .42, ease: "power2.out" }, 7.2);
+      tl.fromTo("#rule", { scaleX: 0 }, { scaleX: 1, duration: .7, ease: "power2.out" }, 7.25);
+      window.__timelines["motion-demo"] = tl;
+    </script>
+  </body>
+</html>

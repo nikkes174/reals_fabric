@@ -16,7 +16,8 @@ Voice chain (the render's audio, together with the sound effects):
 Scene sounds (--sfx, if any): the kit does not play them (types.ts: "sound is chosen at mixing"); they are mixed into the
   render's audio before the voice chain, each placed by the start of its sound, not of the file, with its peak
   `below_voice_db` (15) under the voice peak unless `gain_db` is set:
-    {"below_voice_db": 15, "sounds": [{"file": "<library>/hit.ogg", "at": 0.10, "start": 0.0, "what": "hook enters"}]}
+    {"below_voice_db": 15, "sounds": [{"file": "<library>/hit.wav", "at": 0.10, "start": 0.0,
+      "duration": 1.4, "fade_in": 0.1, "fade_out": 0.4, "pan": -0.15, "what": "hook enters"}]}
   at: the second of the video; start: the sound start in the file (the library catalog's "sound start" column); file:
   absolute or relative to the project folder (or to the sfx.json folder).
 Music (if any): the bed is normalized to an absolute target (gap 15 dB → −24 LUFS, 13 → −22,
@@ -191,6 +192,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("input")
     ap.add_argument("-o", "--output")
+    ap.add_argument("--audio-bitrate", default="256k", help="AAC output bitrate (default: 256k)")
     ap.add_argument("--music")
     ap.add_argument("--gap", type=float, default=15.0, help="voice − music gap, dB (13 louder … 17 quieter)")
     ap.add_argument("--music-start", type=float, default=None, help="the second of the track to start from")
@@ -403,8 +405,11 @@ def master_no_voice(a, tmp, D, why):
     # --check reads the tag: the same rule as here. With music the master needs -14 LUFS: a tag the input carries
     # (a silent master made earlier) is cleared, or ffmpeg copies it over and --check skips the loudness (Codex review)
     tag = (["-metadata", "comment="] if master_tag(a.input) else []) if a.music else ["-metadata", f"comment={TAG_NO_VOICE}"]
+    # The final mix is already padded/trimmed to D. With stream-copy video,
+    # -shortest can stop several CFR frames early because AAC priming/padding
+    # shifts its last packet timestamp. Keep the full picture stream.
     run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-i", final, "-map", "0:v:0", "-map", "1:a:0",
-         "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", *tag, "-movflags", "+faststart",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", a.audio_bitrate, "-ar", "48000", *tag, "-movflags", "+faststart",
          a.output])
     if not a.music:  # a few accents over silence are not a −14 LUFS track; the true peak still counts
         print("scene sounds only: the −14 LUFS check does not apply (add music in the app when publishing, or a "
@@ -599,7 +604,26 @@ def mix_sfx(a, tmp, D, base=None, ref=None, below=None):
         # the file's sound start lands on `at`: delayed when it comes later, the file's head trimmed when earlier
         place = (f"adelay=delays={round((at - start) * 1000)}:all=1" if at >= start else
                  f"atrim=start={start - at:.3f},asetpts=PTS-STARTPTS")
-        chains.append(f"[{k}:a]aresample=48000,aformat=channel_layouts=stereo,{place},volume={float(gain):.1f}dB[s{k}]")
+        duration = float(s["duration"]) if s.get("duration") is not None else None
+        fade_in = float(s.get("fade_in", 0) or 0)
+        fade_out = float(s.get("fade_out", 0) or 0)
+        pan = float(s.get("pan", 0) or 0)
+        if duration is not None and duration <= 0:
+            sys.exit(f"--sfx: {f.name} duration must be positive")
+        if not -1 <= pan <= 1:
+            sys.exit(f"--sfx: {f.name} pan must be between -1 and 1")
+        if min(fade_in, fade_out) < 0 or fade_in + fade_out > (duration or 0):
+            sys.exit(f"--sfx: {f.name} fades must be non-negative and fit within duration")
+        fx = ["aresample=48000", "aformat=channel_layouts=stereo"]
+        if duration is not None:
+            fx += [f"atrim=duration={duration:.3f}", "asetpts=PTS-STARTPTS"]
+        if pan:
+            fx.append(f"stereotools=balance_out={pan:.3f}")
+        if fade_in:
+            fx.append(f"afade=t=in:d={fade_in:.3f}")
+        if fade_out:
+            fx.append(f"afade=t=out:st={duration - fade_out:.3f}:d={fade_out:.3f}")
+        chains.append(f"[{k}:a]{','.join(fx)},{place},volume={float(gain):.1f}dB[s{k}]")
         print(f"sound: {f.name} at {at:.2f} s ({s.get('what') or ''}), gain {float(gain):+.1f} dB")
     out = os.path.join(tmp, "with_sfx.wav")
     fc = (";".join(chains) + f";[0:a]aresample=48000,aformat=channel_layouts=stereo[v];[v]" + "".join(f"[s{k}]" for k in range(1, len(sounds) + 1))
@@ -686,8 +710,10 @@ def master(a, tmp):
         print(f"music: from {start:.2f} s of the track, bed {mtarget:.0f} LUFS, gap ~{a.gap:.0f} dB, sidechain 3:1")
 
     clear = ["-metadata", "comment="] if master_tag(a.input) else []  # a voice master is checked for -14 LUFS
+    # Duration is already bounded to D in the mixed track; avoid AAC priming
+    # making -shortest truncate the copied video stream by a few frames.
     run(["ffmpeg", "-y", "-hide_banner", "-i", a.input, "-i", mix, "-map", "0:v:0", "-map", "1:a:0",
-         "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-shortest", *clear, "-movflags", "+faststart",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", a.audio_bitrate, "-ar", "48000", *clear, "-movflags", "+faststart",
          a.output])
     code = report(*acceptance(a.output, D))
     if not a.cover:

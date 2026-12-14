@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "project": "motion-demo",
+  "mode": "motion",
+  "engine": "hyperframes",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "duration_frames": 300,
+  "scenes": [
+    {
+      "id": "main",
+      "engine": "hyperframes",
+      "kind": "video",
+      "composition": "index.html",
+      "duration_frames": 300
+    }
+  ],
+  "output": "output/final.mp4"
+}

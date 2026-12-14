@@ -71,3 +71,22 @@ Face detection требует отдельно OpenCV и файла модели
 ## Ограничения адаптера
 
 Существующий движок ожидает `edit/<id>/`. Адаптер связывает `workspace/jobs/<id>` с отдельным `workspace/edit/<id>`, не меняя исходный формат. Python CLI не придумывает смысловые решения: Codex должен сопоставить речь и кадры, заполнить cut/picture blocks и вручную проверить экспорт. Расширенные проверки лиц, громкости, синхронизации и повреждённых кадров выполняются только если их исходные модели/инструменты доступны. Не заявляйте об успешном монтаже без корректного MP4, проверенного через `ffprobe`.
+
+## HyperFrames и гибридные проекты
+
+Reels Fabric сохраняет прежний Remotion/ReelKit для Reels и voiceover и добавляет локальный HyperFrames для HTML-анимации, Motion Graphics и сцен с прозрачностью. HyperFrames CLI закреплён в `config/hyperframes.dependencies.json`; для него нужен Node.js 22.19+. Установщик не обновляет Node автоматически и не мешает Remotion, если эта версия не установлена.
+
+Подробно: [инструкция HyperFrames](docs/hyperframes.md). Быстрые команды:
+
+```powershell
+python fabric.py engines
+python fabric.py effects --query chart
+python fabric.py motion --id promo --resolution portrait
+python fabric.py render --project workspace/projects/promo
+python fabric.py preview --project workspace/projects/promo
+python fabric.py render --project examples/hyperframes/hybrid-demo
+```
+
+Гибридные проекты используют `fabric.timeline.json`, целые кадры и отдельную папку на проект. Сцены Remotion/HyperFrames кэшируются в `.fabric/cache/scenes/`; `--scene <id>` принудительно перерисовывает выбранную сцену. Общий микс задаётся в `audio_tracks`; для voice-led ролика `audio_master: true` повторно использует существующий мастеринг `master_audio.py`. `fabric.py effects --engine all` показывает официальный каталог HyperFrames и текущие компоненты ReelKit; локальное добавление компонента доступно для официальных HyperFrames ID. В `.agents/skills/` лежат девять официальных HyperFrames Agent Skills, закреплённых на `v0.10.43`, и отдельная инструкция Reels Fabric. Пакет HyperFrames распространяется под Apache-2.0; облачный рендер и платные сервисы не требуются.
+
+В `examples/hyperframes/` лежат Motion Graphics, Hybrid-проект и `catalog-demo` с официальными `chromatic-radial-split`, `carousel-orbit-1` и `data-chart` блоками. Они используют установленный официальный CLI и существующий Remotion `ReelKit`. `fabric.py doctor` показывает наличие зависимостей обоих движков; он не запускает демонстрационный рендер. Если npm-пакет не установлен из-за версии Node или недоступной сети, существующие команды Reels/Remotion продолжают работать.

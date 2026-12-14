@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://reels-fabric.local/schemas/timeline.schema.json",
+  "title": "Reels Fabric frame-based project timeline",
+  "type": "object",
+  "required": ["width", "height", "fps", "scenes"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "project": {"type": "string"},
+    "mode": {"enum": ["auto", "reels", "podcast", "talking_head", "voiceover", "motion", "promo", "reference", "website", "presentation", "hybrid"]},
+    "engine": {"enum": ["auto", "remotion", "hyperframes", "hybrid"]},
+    "width": {"type": "integer", "minimum": 2, "multipleOf": 2},
+    "height": {"type": "integer", "minimum": 2, "multipleOf": 2},
+    "fps": {"enum": [24, 25, 30, 50, 60]},
+    "duration_frames": {"type": "integer", "minimum": 1},
+    "output": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$)).+\\.mp4$"},
+    "audio_master": {"type": "boolean", "default": false, "description": "Run the assembled video through the existing Reels Fabric master_audio.py process."},
+    "audio_tracks": {
+      "type": "array",
+      "items": {"type": "object", "required": ["source"], "properties": {
+        "source": {"type": "string"}, "start_frame": {"type": "integer", "minimum": 0}, "volume": {"type": "number", "minimum": 0, "maximum": 4}
+      }}
+    },
+    "scenes": {
+      "type": "array", "minItems": 1,
+      "items": {"type": "object", "required": ["id", "duration_frames"], "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"},
+        "engine": {"enum": ["auto", "remotion", "hyperframes", "source"]},
+        "kind": {"enum": ["video", "overlay"]}, "start_frame": {"type": "integer", "minimum": 0},
+        "duration_frames": {"type": "integer", "minimum": 1}, "composition": {"type": "string"},
+        "composition_id": {"type": "string"}, "props": {"type": "string"}, "source": {"type": "string"},
+        "assets": {"type": "array", "items": {"type": "string"}}
+      }, "anyOf": [{"required": ["composition"]}, {"required": ["composition_id"]}, {"required": ["source"]}]}
+    }
+  }
+}

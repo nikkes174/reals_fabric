@@ -1,0 +1,7 @@
+{
+  "package": "hyperframes",
+  "version": "0.10.43",
+  "minimum_node": "22.19.0",
+  "license": "Apache-2.0",
+  "repository": "https://github.com/heygen-com/hyperframes"
+}

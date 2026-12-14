@@ -1,0 +1,16 @@
+<template>
+  <style>
+    #root { position: absolute; inset: 0; overflow: hidden; font-family: "Segoe UI", Arial, sans-serif; }
+    #badge { position: absolute; top: 270px; left: 76px; padding: 22px 34px; border: 1px solid rgba(255,255,255,.35);
+      border-radius: 18px; background: rgba(11,17,32,.78); color: #c7f36a; font-size: 26px; font-weight: 700;
+      letter-spacing: .08em; }
+  </style>
+  <div id="root" data-composition-id="overlay" data-width="1080" data-height="1920">
+    <div id="badge" class="clip" data-start="0" data-duration="3" data-track-index="0">HYBRID / FRAME 120</div>
+  </div>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo("#badge", { opacity: 0, y: -22 }, { opacity: 1, y: 0, duration: .35, ease: "power2.out" }, 0);
+    window.__timelines["overlay"] = tl;
+  </script>
+</template>

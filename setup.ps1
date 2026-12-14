@@ -112,6 +112,64 @@ Check-Version $ffprobeExe @("-version") ([version]"5.1.0") "FFprobe"
 Check-Version $nodeCmd @("--version") ([version]"18.0.0") "Node.js"
 Check-Version $npmCmd @("--version") ([version]"9.0.0") "npm"
 
+# HyperFrames is optional for the existing Reels/Remotion workflow. Install its
+# pinned local CLI only when the current Node runtime meets the upstream floor.
+$hyperframesManifestPath = Join-Path $PSScriptRoot "config\hyperframes.dependencies.json"
+$hyperframesManifest = Get-Content -LiteralPath $hyperframesManifestPath -Raw | ConvertFrom-Json
+$hyperframesDir = Join-Path $PSScriptRoot "runtime\hyperframes"
+$hyperframesPackage = Join-Path $hyperframesDir "package.json"
+$hyperframesNodeVersion = [version]((Invoke-Native $nodeCmd @("--version")).Output[0].TrimStart("v"))
+$hyperframesMinimumNode = [version]$hyperframesManifest.minimum_node
+if ($hyperframesNodeVersion -lt $hyperframesMinimumNode) {
+    Write-Warning "HyperFrames пропущен: требуется Node.js $hyperframesMinimumNode+, установлен $hyperframesNodeVersion. Reels Fabric/Remotion продолжит устанавливаться как раньше."
+} else {
+    try {
+        New-Item -ItemType Directory -Force -Path $hyperframesDir | Out-Null
+        if (Test-Path -LiteralPath $hyperframesPackage) {
+            $existingHyperframesPackage = Get-Content -LiteralPath $hyperframesPackage -Raw | ConvertFrom-Json
+            if ($existingHyperframesPackage.name -ne "reals-fabric-hyperframes") {
+                throw "Каталог $hyperframesDir уже содержит другой npm-проект; оставьте его нетронутым и установите HyperFrames отдельно."
+            }
+            if ($existingHyperframesPackage.dependencies.hyperframes -ne $hyperframesManifest.version) {
+                throw "Версия HyperFrames в $hyperframesPackage отличается от закреплённой $($hyperframesManifest.version); проверьте файл вручную."
+            }
+        } else {
+            $hyperframesPackageData = @{
+                name = "reals-fabric-hyperframes"
+                version = "1.0.0"
+                private = $true
+                dependencies = @{ hyperframes = [string]$hyperframesManifest.version }
+            } | ConvertTo-Json -Depth 8
+            Set-Content -LiteralPath $hyperframesPackage -Value $hyperframesPackageData -Encoding utf8
+        }
+        $hyperframesInstalledPackage = Join-Path $hyperframesDir "node_modules\hyperframes\package.json"
+        $installHyperframes = $true
+        if (Test-Path -LiteralPath $hyperframesInstalledPackage) {
+            $installedHyperframes = Get-Content -LiteralPath $hyperframesInstalledPackage -Raw | ConvertFrom-Json
+            if ($installedHyperframes.version -eq $hyperframesManifest.version) { $installHyperframes = $false }
+        }
+        if ($installHyperframes) {
+            Push-Location $hyperframesDir
+            try {
+                $result = Invoke-Native $npmCmd @("install", "--no-audit", "--no-fund")
+                Assert-NativeSuccess $result "Установка HyperFrames CLI $($hyperframesManifest.version)"
+                $result.Output | ForEach-Object { Write-Host $_ }
+            } finally { Pop-Location }
+        } else {
+            Write-Host "OK: HyperFrames CLI $($hyperframesManifest.version) уже установлен"
+        }
+        $env:HYPERFRAMES_NO_TELEMETRY = "1"
+        $env:HYPERFRAMES_CACHE_DIR = Join-Path $hyperframesDir "cache"
+        $env:HYPERFRAMES_CONFIG_DIR = Join-Path $hyperframesDir "config"
+        $env:PUPPETEER_CACHE_DIR = Join-Path $env:HYPERFRAMES_CACHE_DIR "puppeteer"
+        $env:HYPERFRAMES_FFMPEG_PATH = $ffmpegExe
+        $env:HYPERFRAMES_FFPROBE_PATH = $ffprobeExe
+        Write-Host "HyperFrames использует собственный Chromium cache: $($env:PUPPETEER_CACHE_DIR). Для проверки/установки браузера выполните python fabric.py browser ensure."
+    } catch {
+        Write-Warning "HyperFrames не установлен: $($_.Exception.Message). Текущий Remotion-пайплайн остаётся доступен."
+    }
+}
+
 $selection = Get-PythonSelection
 $pythonCommand = @($selection.Path)
 if ($selection.Selector) { $pythonCommand += $selection.Selector }

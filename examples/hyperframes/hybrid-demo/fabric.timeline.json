@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "project": "hybrid-demo",
+  "mode": "hybrid",
+  "engine": "hybrid",
+  "width": 1080,
+  "height": 1920,
+  "fps": 30,
+  "duration_frames": 300,
+  "scenes": [
+    {
+      "id": "remotion-intro",
+      "engine": "remotion",
+      "kind": "video",
+      "composition_id": "ReelKit",
+      "props": "remotion-props.json",
+      "duration_frames": 90
+    },
+    {
+      "id": "hyperframes-main",
+      "engine": "hyperframes",
+      "kind": "video",
+      "composition": "index.html",
+      "duration_frames": 210
+    },
+    {
+      "id": "hyperframes-overlay",
+      "engine": "hyperframes",
+      "kind": "overlay",
+      "composition": "compositions/overlay.html",
+      "start_frame": 120,
+      "duration_frames": 90
+    }
+  ],
+  "audio_tracks": [],
+  "output": "output/final.mp4"
+}
