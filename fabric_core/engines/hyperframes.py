@@ -157,6 +157,8 @@ class HyperFramesEngine:
 
     def _browser_fingerprint(self, browser: Path) -> str:
         try:
+            if os.name == "nt":
+                raise OSError("Windows browser identity uses executable metadata")
             version = subprocess.run([str(browser), "--version"], capture_output=True, text=True,
                                      encoding="utf-8", errors="replace", timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
@@ -175,7 +177,7 @@ class HyperFramesEngine:
             manifest = self.install_dir / name
             if manifest.is_file():
                 inputs[name] = hashlib.sha256(manifest.read_bytes()).hexdigest()
-        for name in ("gpu-choice.json", "config.json"):
+        for name in ("gpu-choice.json",):
             path = self.install_dir / "config" / name
             if path.is_file():
                 inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -233,10 +235,10 @@ class HyperFramesEngine:
     @staticmethod
     def _diagnostic_html() -> str:
         return """<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>
-html,body,#root{margin:0;width:64px;height:64px;overflow:hidden;background:transparent}#root{position:relative}
+html,body,#root{margin:0;width:320px;height:320px;overflow:hidden;background:transparent}#root{position:relative}
 canvas{position:absolute;left:8px;top:8px;width:48px;height:48px}.motion-bar{position:absolute;left:2px;top:27px;width:10px;height:10px;background:#fff}
-</style><script src=\"assets/vendor/gsap.min.js\"></script></head><body><div id=\"root\" data-composition-id=\"rf-diagnostic\" data-width=\"64\" data-height=\"64\" data-duration=\"1\" data-fps=\"24\">
-<canvas id=\"gpu-probe\" width=\"64\" height=\"64\"></canvas><div class=\"motion-bar clip\" data-start=\"0\" data-duration=\"1\" data-track-index=\"0\"></div></div>
+</style><script src=\"assets/vendor/gsap.min.js\"></script></head><body><div id=\"root\" data-composition-id=\"rf-diagnostic\" data-width=\"320\" data-height=\"320\" data-duration=\"1\" data-fps=\"24\">
+<canvas id=\"gpu-probe\" width=\"320\" height=\"320\"></canvas><div class=\"motion-bar clip\" data-start=\"0\" data-duration=\"1\" data-track-index=\"0\"></div></div>
 <script>window.__timelines=window.__timelines||{};const c=document.getElementById('gpu-probe');let gl=null,renderer='unavailable';try{gl=c.getContext('webgl2',{alpha:true,preserveDrawingBuffer:true})||c.getContext('webgl',{alpha:true,preserveDrawingBuffer:true});if(gl){gl.viewport(0,0,c.width,c.height);gl.clearColor(1,.08,.02,.5);gl.clear(gl.COLOR_BUFFER_BIT);const x=gl.getExtension('WEBGL_debug_renderer_info');renderer=x?gl.getParameter(x.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)}}catch(e){renderer=String(e)}document.documentElement.dataset.webgl=String(!!gl);document.documentElement.dataset.gpuRenderer=renderer;const t=gsap.timeline({paused:true});t.fromTo('.motion-bar',{x:0},{x:44,duration:.8,ease:'none'},0);window.__timelines['rf-diagnostic']=t;</script>
 </body></html>"""
 
@@ -291,13 +293,13 @@ let g=null,r='unavailable';try{let c=document.getElementById('c');g=c.getContext
                                         "-f", "rawvideo", "pipe:1"], capture_output=True, timeout=20)
                 digests.append(hashlib.sha256(frame.stdout).hexdigest() if frame.returncode == 0 else "")
             animated = bool(digests[0] and digests[1] and digests[0] != digests[1])
-            result = {"success": transparent and animated and video.get("width") == 64 and video.get("height") == 64
+            result = {"success": transparent and animated and video.get("width") == 320 and video.get("height") == 320
                       and abs(_ratio(video.get("avg_frame_rate")) - 24) < .1,
                       "alpha": transparent, "animated": animated,
                       "width": video.get("width"), "height": video.get("height"),
                       "fps": _ratio(video.get("avg_frame_rate")), "gpu_mode": gpu_mode}
             if not result["success"]:
-                result["error"] = "Технический capture не подтвердил одновременно движение, 64x64@24 и alpha"
+                result["error"] = "Технический capture не подтвердил одновременно движение, 320x320@24 и alpha"
             return result
         except Exception as exc:
             return {"success": False, "error": str(exc)[-4000:], "gpu_mode": gpu_mode}
@@ -352,10 +354,7 @@ let g=null,r='unavailable';try{let c=document.getElementById('c');g=c.getContext
             shutil.rmtree(profile, ignore_errors=True)
 
     def ensure_browser_ready(self) -> dict[str, Any]:
-        cached = self.probe_browser(force=False)
-        if cached.get("passed"):
-            return cached
-        return self.probe_browser(force=True)
+        return self.probe_browser(force=False)
 
     @staticmethod
     def _stop_owned_process_tree(process: subprocess.Popen[str]) -> None:
@@ -424,6 +423,9 @@ let g=null,r='unavailable';try{let c=document.getElementById('c');g=c.getContext
         try:
             environment = os.environ.copy()
             environment["HYPERFRAMES_NO_TELEMETRY"] = "1"
+            if os.name == "nt":
+                environment.setdefault("PRODUCER_EXPERIMENTAL_FAST_CAPTURE", "false")
+                environment.setdefault("PRODUCER_ENABLE_STREAMING_ENCODE", "false")
             if "--no-browser-gpu" in args:
                 environment["PRODUCER_BROWSER_GPU_MODE"] = "software"
                 environment["PRODUCER_DISABLE_GPU"] = "true"
@@ -650,9 +652,12 @@ let g=null,r='unavailable';try{let c=document.getElementById('c');g=c.getContext
         quality = {"low": "draft", "balanced": "looks", "auto": "looks", "high": "delivery"}.get(options.get("performance"), "looks")
         last_good = health.get("last_good", {}) if isinstance(health.get("last_good"), dict) else {}
         first_workers = max(1, int(last_good.get("workers", 2)))
+        mode = last_good.get("gpu_mode", "hardware")
+        if mode == "software" and scene.get("software_gpu_compatible") is not True:
+            raise EngineUnavailable("Композиция не подтвердила совместимость с рабочим software GPU")
         strategies = [
-            {"name": "last_good_hardware", "gpu_mode": "hardware", "workers": first_workers},
-            {"name": "fresh_profile_reduced_workers", "gpu_mode": "hardware", "workers": max(1, first_workers // 2)},
+            {"name": "last_good_hardware", "gpu_mode": mode, "workers": first_workers},
+            {"name": "fresh_profile_reduced_workers", "gpu_mode": mode, "workers": max(1, first_workers // 2)},
         ]
         if scene.get("software_gpu_compatible") is True:
             strategies.append({"name": "declared_software_compatible", "gpu_mode": "software", "workers": 1})
@@ -667,7 +672,7 @@ let g=null,r='unavailable';try{let c=document.getElementById('c');g=c.getContext
                     policy = {"preset": options["creative_preset"], "guardrails": options.get("guardrails", {}),
                               "scene_id": scene.get("id"), "declared_metrics": scene.get("creative_metrics")}
                     payload = json.dumps(policy, ensure_ascii=False).replace("<", "\\u003c")
-                    temporary_html = source_html.with_name(f".{source_html.stem}.{os.getpid()}.{time.time_ns()}.fabric.html")
+                    temporary_html = source_html.with_name(f"fabric-{source_html.stem}-{os.getpid()}-{time.time_ns()}.html")
                     injected = f"<script>window.__REALS_FABRIC_CREATIVE__={payload};</script>"
                     if re.search(r"<head[^>]*>", html, re.IGNORECASE):
                         adapted = re.sub(r"(<head[^>]*>)", lambda match: match.group(1) + injected,

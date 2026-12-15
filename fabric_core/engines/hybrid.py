@@ -377,7 +377,9 @@ class HybridRenderer:
                 prior_attempt["status"] = "interrupted"
                 prior_attempt["finished_at"] = time.time()
                 prior_attempt["error"] = "Процесс завершился до записи результата; успешные кэши сцен сохраняются для продолжения."
-        attempt = {"id": token, "started_at": owner["started_at"], "status": "running",
+        attempt = {"id": os.environ.get("REALS_FABRIC_ATTEMPT_ID") or token,
+                   "runner_job_id": os.environ.get("REALS_FABRIC_RUNNER_JOB_ID"),
+                   "timeline_sha256": file_digest(self.root / "fabric.timeline.json"), "started_at": owner["started_at"], "status": "running",
                    "phase": "starting", "completed_scenes": []}
         history.append(attempt)
         self._job_state = {"schema_version": 1, "project": str(self.root), "status": "running",
@@ -427,6 +429,7 @@ class HybridRenderer:
             attempt["error"] = error
         if output:
             attempt["output"] = output
+            attempt["output_sha256"] = file_digest(Path(output))
         _atomic_json(self.root / ".fabric" / "job-state.json", self._job_state)
 
     def _render_work(self, *, selected: list[str] | None, output_override: Path | None, performance: str) -> Path:

@@ -53,8 +53,41 @@ class RenderRunnerTests(unittest.TestCase):
         with patch.object(render_runner, "_start_installed_task", side_effect=RuntimeError("not installed")):
             with self.assertRaisesRegex(RuntimeError, "not installed"):
                 render_runner.submit("workspace/jobs/sample")
-        self.assertEqual(list(render_runner.QUEUE.glob("*.json")), [])
-        self.assertEqual(list(render_runner.STATE.glob("*.json")), [])
+        self.assertEqual(len(list(render_runner.QUEUE.glob("*.json"))), 1)
+        self.assertEqual(len(list(render_runner.STATE.glob("*.json"))), 1)
+
+    def test_concurrent_consumer_always_sees_state(self):
+        import threading
+        seen = []
+        stop = threading.Event()
+        def consume():
+            while not stop.wait(.001):
+                for path in render_runner.QUEUE.glob("*.json"):
+                    request = json.loads(path.read_text(encoding="utf-8"))
+                    seen.append(render_runner.get_status(request["id"])["status"])
+                    path.unlink(missing_ok=True)
+                    stop.set()
+        thread = threading.Thread(target=consume)
+        thread.start()
+        try:
+            with patch.object(render_runner, "_start_installed_task", side_effect=lambda: stop.wait(3)):
+                state = render_runner.submit("workspace/jobs/sample")
+            self.assertEqual(seen, ["queued"])
+            self.assertTrue(render_runner._state_path(state["id"]).exists())
+        finally:
+            stop.set()
+            thread.join(3)
+
+    def test_old_completed_project_does_not_complete_new_job(self):
+        with patch.object(render_runner, "_start_installed_task"):
+            state = render_runner.submit("workspace/jobs/sample")
+        state.update(status="running", started_at=100, render_attempt_id="new")
+        folder = self.project / ".fabric"
+        folder.mkdir()
+        (folder / "job-state.json").write_text(json.dumps({"attempts": [
+            {"id": "old", "runner_job_id": "old", "status": "completed", "output": "old.mp4"}]}))
+        result = render_runner._recover_completed_state(state, self.project, {})
+        self.assertEqual(result["status"], "interrupted")
 
     def test_cancel_resume_logs_and_result_statuses(self) -> None:
         with patch.object(render_runner, "_start_installed_task"):

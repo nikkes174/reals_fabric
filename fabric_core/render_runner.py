@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -65,20 +66,24 @@ def submit(project: str, performance: str = "balanced", quick_preview: bool = Fa
     request = {"schema_version": 1, "id": job_id, "project": relative, "performance": performance,
                "quick_preview": quick_preview, "created_at": time.time(), "resumed_from": resumed_from}
     QUEUE.mkdir(parents=True, exist_ok=True)
-    _atomic_json(QUEUE / f"{job_id}.json", request)
     state = {**request, "status": "queued", "phase": "queued", "updated_at": time.time(),
              "output": None, "log": str(LOGS / f"{job_id}.log")}
     _atomic_json(_state_path(job_id), state)
+    _atomic_json(QUEUE / f"{job_id}.json", request)
     try:
         _start_installed_task()
     except Exception:
-        (QUEUE / f"{job_id}.json").unlink(missing_ok=True)
-        _state_path(job_id).unlink(missing_ok=True)
         raise
     return state
 
 
 def _start_installed_task() -> None:
+    try:
+        owner = json.loads((RUNNER_ROOT / "daemon.json").read_text(encoding="utf-8"))
+        if _owner_alive(owner):
+            return
+    except (OSError, ValueError):
+        pass
     if os.name != "nt":
         raise RuntimeError("Локальный render runner поддерживает Windows Task Scheduler")
     try:
@@ -191,7 +196,11 @@ def _recover_completed_state(state: dict[str, Any], project: Path, timeline: dic
     job_state_path = project / ".fabric" / "job-state.json"
     try:
         attempts = json.loads(job_state_path.read_text(encoding="utf-8")).get("attempts", [])
-        last = attempts[-1] if attempts else {}
+        digest = hashlib.sha256((project / "fabric.timeline.json").read_bytes()).hexdigest()
+        last = next((a for a in reversed(attempts) if a.get("runner_job_id") == state["id"]
+                     and a.get("id") == state.get("render_attempt_id")
+                     and a.get("started_at", 0) >= state.get("started_at", float("inf"))
+                     and a.get("timeline_sha256") == digest == state.get("timeline_sha256")), {})
     except (OSError, ValueError, AttributeError, TypeError):
         last = {}
     if state.get("cancel_requested") or (RUNNER_ROOT / "cancel" / f"{state['id']}.requested").exists():
@@ -200,22 +209,16 @@ def _recover_completed_state(state: dict[str, Any], project: Path, timeline: dic
         output = Path(last.get("output", "")).resolve() if last.get("output") else (
             project / (".fabric/preview/quick-preview.mp4" if state.get("quick_preview") else
                        timeline.get("output", "output/final.mp4"))).resolve()
+        expected = (project / (".fabric/preview/quick-preview.mp4" if state.get("quick_preview") else timeline.get("output", "output/final.mp4"))).resolve()
+        if (output != expected or not output.is_file() or output.stat().st_mtime < last["started_at"]
+                or last.get("output_sha256") != hashlib.sha256(output.read_bytes()).hexdigest()):
+            raise RuntimeError("MP4 не принадлежит текущей попытке runner")
         _verify_output(output)
         state.update({"status": "completed", "phase": "completed", "output": str(output)})
     elif last.get("status") == "failed":
         state.update({"status": "failed", "phase": "failed", "error": last.get("error", "Render завершился ошибкой")})
     else:
-        output = (project / (".fabric/preview/quick-preview.mp4" if state.get("quick_preview") else
-                             timeline.get("output", "output/final.mp4"))).resolve()
-        started = float(state.get("started_at", time.time()))
-        if output.is_file() and output.stat().st_mtime >= started:
-            try:
-                _verify_output(output)
-                state.update({"status": "completed", "phase": "completed", "output": str(output)})
-            except Exception:
-                state.update({"status": "interrupted", "phase": "interrupted"})
-        else:
-            state.update({"status": "interrupted", "phase": "interrupted"})
+        state.update({"status": "interrupted", "phase": "interrupted"})
     state.update({"finished_at": time.time(), "updated_at": time.time(), "worker_pid": None})
     (RUNNER_ROOT / "active" / f"{state['id']}.json").unlink(missing_ok=True)
     (RUNNER_ROOT / "cancel" / f"{state['id']}.requested").unlink(missing_ok=True)
@@ -314,13 +317,15 @@ def _run_job(request_path: Path) -> None:
     if preview:
         args.append("--quick-preview")
     state.update({"status": "running", "phase": "starting", "started_at": time.time(), "worker_pid": None,
-                  "output": None, "log": str(log_path)})
+                  "output": None, "log": str(log_path), "render_attempt_id": uuid.uuid4().hex,
+                  "timeline_sha256": hashlib.sha256((project / "fabric.timeline.json").read_bytes()).hexdigest()})
     _atomic_json(state_path, state)
     cancelled = False
     try:
         with log_path.open("a", encoding="utf-8", buffering=1) as log:
             log.write("$ " + subprocess.list2cmdline(args) + "\n")
-            options = {"cwd": ROOT, "stdout": log, "stderr": subprocess.STDOUT}
+            environment = {**os.environ, "REALS_FABRIC_RUNNER_JOB_ID": job_id, "REALS_FABRIC_ATTEMPT_ID": state["render_attempt_id"]}
+            options = {"env": environment, "cwd": ROOT, "stdout": log, "stderr": subprocess.STDOUT}
             if os.name == "nt":
                 options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             else:
@@ -357,8 +362,9 @@ def _run_job(request_path: Path) -> None:
         elif return_code:
             state.update({"status": "failed", "phase": "failed", "error": f"fabric render завершился с кодом {return_code}"})
         else:
-            _verify_output(output)
-            state.update({"status": "completed", "phase": "completed", "output": str(output.resolve())})
+            state = _recover_completed_state(state, project, timeline)
+            if state["status"] != "completed":
+                raise RuntimeError("Нет подтверждения результата текущего runner job")
     except Exception as exc:
         state.update({"status": "failed", "phase": "failed", "error": str(exc)[-4000:], "finished_at": time.time()})
     finally:

@@ -39,7 +39,7 @@ class RemotionEngine:
         if not status.available:
             raise EngineUnavailable(status.detail)
         result = subprocess.run([self.node, str(self.cli), "versions"], cwd=self.project,
-                                text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=15)
+                                text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=60)
         if result.returncode:
             raise RuntimeError(result.stderr[-2000:] or result.stdout[-2000:] or "Remotion versions failed")
 
@@ -85,7 +85,7 @@ class RemotionEngine:
         concurrency = {"low": 1, "balanced": 2, "auto": 2, "high": 4}.get(performance, 2)
         args = [self.node, str(self.cli), "render", "src/index.ts", str(composition), str(output), f"--props={props}",
                 f"--concurrency={concurrency}", f"--fps={options['fps']}", f"--width={options['width']}",
-                f"--height={options['height']}", f"--duration-in-frames={options['duration_frames']}"]
+                f"--height={options['height']}", f"--frames=0-{int(options['duration_frames']) - 1}"]
         process: subprocess.Popen[str] | None = None
         try:
             process = subprocess.Popen(args, cwd=self.project, text=True, encoding="utf-8", errors="replace",

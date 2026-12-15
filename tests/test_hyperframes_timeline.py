@@ -154,6 +154,8 @@ class TimelineValidationTests(unittest.TestCase):
         (self.project / "fabric.timeline.json").write_text(json.dumps(self.timeline()), encoding="utf-8")
         renderer = HybridRenderer(self.project)
         output = self.project / "output" / "final.mp4"
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"mock render result")
         with patch.object(renderer, "_render_work", side_effect=[RuntimeError("simulated scene failure"), output]):
             with self.assertRaisesRegex(RuntimeError, "simulated scene failure"):
                 renderer.render()
