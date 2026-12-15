@@ -26,6 +26,7 @@ export { MediaOn, Sampled, TextProbe, useMedia } from "./kit/Sample";
 export type { Sample } from "./kit/Sample";
 import { breakLines, fitSize, useFontsReady } from "./kit/Phrase";
 import { WHIP_BLUR, cameraAt, driftZoom, fitCamera, picShots } from "./kit/anchor";
+import type { CameraGuardrails } from "./kit/anchor";
 import { cornerAbove, cornerFade, cornerOn, rubricOn, scenesOnlyOf } from "./kit/series";
 import type { Cam, Shot } from "./kit/anchor";
 import { CalloutLayer } from "./kit/Callout";
@@ -61,6 +62,8 @@ export type ReelKitProps = {
   // { z, cx, cy } — the scale and the source point that ends up in the frame center; drift — a slow push-in over the shot
   // (+0.02–0.06); whip — a 7-frame move from the previous shot with a light motion blur instead of a cut
   camera?: Shot[] | null;
+  // Added only by Reals Fabric when a frame timeline selects a creative preset.
+  realsFabricCreative?: { preset: string; guardrails: CameraGuardrails & { spring_motion?: boolean } };
   hook?: { text: string; until: number } | null;
   corner?: boolean; // brand mark in the corner
   cornerFrom?: number | null; // the corner mark only from this second (reel.json → corner_last_s: the last N seconds of a series)
@@ -143,17 +146,18 @@ const Voice: React.FC<{ p: ReelKitProps }> = ({ p }) => {
 const Footage: React.FC<{ p: ReelKitProps; bt: ResolvedTone }> = ({ p, bt }) => {
   const frame = useCurrentFrame();
   const t = frame / KIT_FPS;
-  const z = p.drift ? driftZoom(picShots(p.captions), t) : 1; // the picture's shots drift, not the sound's segments
+  const policy = p.realsFabricCreative?.guardrails;
+  const z = p.drift ? driftZoom(picShots(p.captions), t, policy, KIT_FPS) : 1; // one movement layer per picture shot
   const media = useMedia(); // before the early returns
   if (!p.video || !media) return null;
   if (p.framed) return <FramedFootage p={p} z={z} />;
-  const cam = p.camera?.length ? cameraAt(p.camera, t, p.captions.duration, KIT_FPS) : null;
+  const cam = p.camera?.length ? cameraAt(p.camera, t, p.captions.duration, KIT_FPS, undefined, policy) : null;
   // speaker frame from the scenes (split/panel/window); without scenes — the whole frame. The markup is the same on every frame: the video
   // is not remounted and the audio is not interrupted; under a full field the video keeps playing too (voice)
   const r = speakerRectAt(p.scenes, frame, KIT_FPS, p.captions.words, bt);
   // the blur sits on the scaled layer, so CSS multiplies it by the zoom: divided back, the screen gets sin(πp)·6 px at
   // any zoom (T4: 7.8 px at ×1.3 left the faces unreadable at the whip's peak)
-  const blur = cam ? Math.min(WHIP_BLUR, cam.blur) / cam.z : 0;
+  const blur = cam ? cam.blur / cam.z : 0;
   return (
     <div style={{ position: "absolute", left: r.x, top: r.y, width: r.w, height: r.h, overflow: "hidden", borderRadius: r.r }}>
       <div style={{ position: "absolute", left: r.ox, top: r.oy, width: 1080 * r.k, height: 1920 * r.k,
@@ -174,7 +178,8 @@ export const FramedFootage: React.FC<{ p: ReelKitProps; z?: number }> = ({ p, z 
   const t = frame / KIT_FPS;
   const g = framedGeometry(p.framed);
   const view = { win: g.win, video: g.video };
-  const cam = p.camera?.length ? cameraAt(p.camera, t, p.captions.duration, KIT_FPS, view) : fitCamera(z, g.cx, g.cy, view);
+  const cam = p.camera?.length ? cameraAt(p.camera, t, p.captions.duration, KIT_FPS, view, p.realsFabricCreative?.guardrails)
+    : fitCamera(z, g.cx, g.cy, view);
   return <FramedWindow g={g} cam={cam} video={p.video} />;
 };
 
@@ -351,7 +356,11 @@ export const ReelKit: React.FC<ReelKitProps> = (p) =>
 const ReelKitFrame: React.FC<ReelKitProps> = (p) => {
   const look = styleLook(p.brand, p.style); // marker color and fonts of the chosen style (kit/brand.ts)
   const fonts = useLookFonts(look);
-  const bt = withRollTone(resolveBrandTone(p.brand), p.sceneTone);
+  const brandTone = withRollTone(resolveBrandTone(p.brand), p.sceneTone);
+  const guardrails = p.realsFabricCreative?.guardrails;
+  const bt = { ...brandTone,
+    overshoot: guardrails?.spring_motion === false ? false : brandTone.overshoot,
+    shake: guardrails?.camera_shake_allowed === false ? false : brandTone.shake };
   // subtitles are hidden on split/panel/window/full and slogan scenes (the scene text replaces them) and on hide_subtitles —
   // this duplicates the export's hideSubtitles, which does no harm
   const offCamera = p.voiceMode === "off_camera";
@@ -382,6 +391,7 @@ const ReelKitFrame: React.FC<ReelKitProps> = (p) => {
       <Hook p={p} look={look} font={fonts.heading} />
       {cornerAbove(p) ? null : <Corner p={p} />}
       <SceneLayer scenes={p.scenes} brand={p.brand} look={look} words={p.captions.words} scenesOnly={scenesOnlyOf(p)} pictureShots={picShots(p.captions)} sceneTone={p.sceneTone}
+        creativeGuardrails={guardrails}
         framed={g ? sceneBox(g) : null}
         textBottom={offCamera && p.subtitles !== "none" ? (p.subtitlesTop ?? 1290) - VOICE_SUB_GAP : null}
         mascotTop={p.mascot && p.mascot.top != null && p.mascot.frames?.length ? { top: p.mascot.top, from: p.mascot.from, to: p.mascot.to } : null} />
@@ -391,7 +401,8 @@ const ReelKitFrame: React.FC<ReelKitProps> = (p) => {
       <MascotLayer mascot={p.mascot} modules={MASCOTS} />
       {!g && p.video ? (
         <CalloutLayer callouts={p.callouts} brand={p.brand} look={look} fonts={fonts} bt={bt} camera={p.camera}
-          segments={picShots(p.captions)} drift={p.drift} end={p.captions.duration} scenes={p.scenes} words={p.captions.words} />
+          segments={picShots(p.captions)} drift={p.drift} end={p.captions.duration} scenes={p.scenes} words={p.captions.words}
+          cameraPolicy={guardrails} />
       ) : null}
       <MemeLayer inserts={p.inserts} brand={p.brand} />
       <KitSubtitles captions={p.subtitleCaptions ?? p.captions} brand={p.brand} font={fonts.body} mode={p.subtitles} hide={hide}

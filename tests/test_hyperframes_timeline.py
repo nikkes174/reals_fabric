@@ -92,6 +92,21 @@ class TimelineValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "требует audio_ducking"):
             validate_timeline(self.project, audio_data)
 
+    def test_preset_enforces_transition_categories_and_declared_camera_metrics(self) -> None:
+        data = self.timeline()
+        data["creative_preset"] = "interior_premium"
+        data["scenes"][0]["creative_metrics"] = {"camera": {"max_zoom": 1.1, "photo": True, "spring": True}}
+        with self.assertRaisesRegex(ValueError, "camera_max_zoom"):
+            validate_timeline(self.project, data)
+
+        data = self.timeline()
+        data["creative_preset"] = "interior_premium"
+        data["scenes"][1]["start_frame"] = 80
+        data["transitions"] = [{"from_scene": "intro", "to_scene": "main", "type": "zoomin", "duration_frames": 10}]
+        data["duration_frames"] = 290
+        with self.assertRaisesRegex(ValueError, "категория 'zoom'"):
+            validate_timeline(self.project, data)
+
     def test_rejects_gaps_and_overlaps_in_full_screen_track(self) -> None:
         data = self.timeline()
         data["scenes"][1]["start_frame"] = 91
@@ -171,10 +186,10 @@ class TimelineValidationTests(unittest.TestCase):
         data = self.timeline()
         data["audio_tracks"] = [{"source": "audio.wav", "role": "music"}]
         data["audio_ducking"] = {"enabled": True}
-        with self.assertRaisesRegex(ValueError, "role voice и role music"):
+        with self.assertRaisesRegex(ValueError, "role voice"):
             validate_timeline(self.project, data)
 
-    def test_multi_voice_ducking_assembles_with_music(self) -> None:
+    def test_ffmpeg_ducking_audio_track_matrix(self) -> None:
         try:
             _tool("ffmpeg")
             _tool("ffprobe")
@@ -186,7 +201,8 @@ class TimelineValidationTests(unittest.TestCase):
         Image.new("RGB", (64, 64), (48, 58, 68)).save(self.project / "base.png")
         sample_rate = 48_000
         samples = sample_rate
-        for name, frequency in (("voice-a.wav", 220), ("voice-b.wav", 330), ("music.wav", 110)):
+        for name, frequency in (("voice-a.wav", 220), ("voice-b.wav", 330),
+                                ("music-a.wav", 110), ("music-b.wav", 165)):
             with wave.open(str(self.project / name), "wb") as audio_file:
                 audio_file.setnchannels(1)
                 audio_file.setsampwidth(2)
@@ -197,33 +213,31 @@ class TimelineValidationTests(unittest.TestCase):
                     payload.extend(struct.pack("<h", sample))
                 audio_file.writeframes(payload)
 
-        manifest = {
-            "schema_version": 1,
-            "engine": "auto",
-            "width": 64,
-            "height": 64,
-            "fps": 30,
-            "scenes": [{"id": "base", "engine": "source", "source": "base.png", "duration_frames": 30}],
-            "audio_tracks": [
-                {"source": "voice-a.wav", "role": "voice"},
-                {"source": "voice-b.wav", "role": "voice"},
-                {"source": "music.wav", "role": "music"},
-            ],
-            "audio_ducking": {"enabled": True},
-        }
-        (self.project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
-        renderer = HybridRenderer(self.project)
-        output = self.project / "output" / "mix.mp4"
-        output.parent.mkdir(parents=True)
-
-        renderer._assemble({"base": self.project / "base.png"}, output)
-
-        streams = _probe(output)["streams"]
-        self.assertTrue(any(stream.get("codec_type") == "audio" for stream in streams))
-        quality = _audio_loudness(output)
-        self.assertIn(quality["status"], {"passed", "review"})
-        self.assertIsInstance(quality["integrated_lufs"], float)
-        self.assertIsInstance(quality["true_peak_dbfs"], float)
+        matrix = ((["voice-a.wav"], []), (["voice-a.wav"], ["music-a.wav"]),
+                  (["voice-a.wav"], ["music-a.wav", "music-b.wav"]),
+                  (["voice-a.wav", "voice-b.wav"], ["music-a.wav"]),
+                  (["voice-a.wav", "voice-b.wav"], ["music-a.wav", "music-b.wav"]))
+        for case, (voices, music) in enumerate(matrix, start=1):
+            with self.subTest(voices=len(voices), music=len(music)):
+                manifest = {
+                    "schema_version": 1, "engine": "auto", "width": 64, "height": 64, "fps": 30,
+                    "scenes": [{"id": "base", "engine": "source", "source": "base.png", "duration_frames": 30}],
+                    "audio_tracks": ([{"source": name, "role": "voice"} for name in voices] +
+                                     [{"source": name, "role": "music"} for name in music]),
+                    "audio_ducking": {"enabled": True},
+                }
+                (self.project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+                renderer = HybridRenderer(self.project)
+                output = self.project / "output" / f"mix-{case}.mp4"
+                output.parent.mkdir(parents=True, exist_ok=True)
+                renderer._assemble({"base": self.project / "base.png"}, output)
+                streams = _probe(output)["streams"]
+                self.assertTrue(any(stream.get("codec_type") == "audio" for stream in streams))
+                self.assertIsInstance(output.stat().st_size, int)
+                quality = _audio_loudness(output)
+                self.assertIn(quality["status"], {"passed", "review"})
+                self.assertIsInstance(quality["integrated_lufs"], float)
+                self.assertIsInstance(quality["true_peak_dbfs"], float)
 
     def test_managed_hyperframes_browser_is_detected(self) -> None:
         engine = HyperFramesEngine({})
@@ -239,21 +253,63 @@ class TimelineValidationTests(unittest.TestCase):
         self.assertEqual(resolve_repo_path("workspace/jobs/sample"), expected)
         self.assertEqual(resolve_repo_path(str(expected)), expected)
 
-    def test_system_browser_probe_uses_an_isolated_profile(self) -> None:
+    def test_staged_browser_probe_is_cached_by_fingerprint(self) -> None:
         browser = self.project / ("chrome.exe" if sys.platform == "win32" else "chrome")
         browser.write_bytes(b"test")
         engine = HyperFramesEngine({})
-        fake_process = Mock()
-        fake_process.communicate.return_value = ("<html><body></body></html>", "")
-        fake_process.returncode = 0
+        health: dict = {}
+        webgl = {"available": True, "webgl_available": True, "hardware_acceleration": True,
+                 "renderer": "ANGLE hardware"}
+        capture = {"success": True, "gpu_mode": "hardware", "alpha": True, "animated": True}
         with patch.object(engine, "_configured_browser", return_value=browser), \
-                patch("fabric_core.engines.hyperframes.subprocess.Popen", return_value=fake_process) as launch:
-            result = engine.probe_browser()
+                patch.object(engine, "_browser_fingerprint", return_value="test-fingerprint"), \
+                patch.object(engine, "_load_health", side_effect=lambda: health.copy()), \
+                patch.object(engine, "_save_health", side_effect=lambda value: health.update(value)), \
+                patch.object(engine, "_diagnostic_webgl", return_value=webgl) as webgl_probe, \
+                patch.object(engine, "_diagnostic_capture", return_value=capture) as capture_probe:
+            result = engine.probe_browser(force=True)
+            cached = engine.probe_browser(force=False)
         self.assertTrue(result["available"])
+        self.assertTrue(result["launch"]["success"])
+        self.assertTrue(result["hardware_acceleration"])
+        self.assertTrue(result["alpha"])
+        self.assertTrue(cached["cached"])
+        webgl_probe.assert_called_once()
+        capture_probe.assert_called_once()
+
+    def test_webgl_probe_uses_an_isolated_user_data_dir(self) -> None:
+        browser = self.project / ("chrome.exe" if sys.platform == "win32" else "chrome")
+        browser.write_bytes(b"test")
+        profile_root = self.project / "private-profile-root"
+        profile_root.mkdir()
+        engine = HyperFramesEngine({})
+        fake = {"returncode": 0, "stdout": '<html data-webgl="true" data-renderer="ANGLE D3D11"></html>'}
+        with patch.object(engine, "_run_browser_probe", return_value=fake) as launch:
+            result = engine._diagnostic_webgl(browser, profile_root, 5)
         command = launch.call_args.args[0]
-        self.assertIn("--headless=new", command)
         profile = next(value for value in command if value.startswith("--user-data-dir="))
-        self.assertTrue(profile.endswith("\\profile") or profile.endswith("/profile"))
+        self.assertTrue(profile.split("=", 1)[1].startswith(str(profile_root)))
+        self.assertTrue(result["webgl_available"])
+
+    def test_browser_fingerprint_changes_when_hyperframes_dependencies_change(self) -> None:
+        runtime = self.project / "runtime"
+        browser = self.project / ("chrome.exe" if sys.platform == "win32" else "chrome")
+        browser.write_bytes(b"browser")
+        entry = runtime / "node_modules" / "hyperframes" / "bin" / "hyperframes.mjs"
+        entry.parent.mkdir(parents=True)
+        entry.write_text("entry", encoding="utf-8")
+        runtime.mkdir(parents=True, exist_ok=True)
+        (runtime / "package.json").write_text('{"dependencies":{"hyperframes":"0.10.43"}}', encoding="utf-8")
+        lock = runtime / "package-lock.json"
+        lock.write_text('{"lockfileVersion":3,"dependencies":{"puppeteer-core":"1"}}', encoding="utf-8")
+        engine = HyperFramesEngine({})
+        engine.install_dir = runtime
+        with patch("fabric_core.engines.hyperframes.subprocess.run", return_value=subprocess.CompletedProcess(
+                ["chrome", "--version"], 0, "Google Chrome 130.0", "")):
+            first = engine._browser_fingerprint(browser)
+            lock.write_text('{"lockfileVersion":3,"dependencies":{"puppeteer-core":"2"}}', encoding="utf-8")
+            second = engine._browser_fingerprint(browser)
+        self.assertNotEqual(first, second)
 
     def test_cache_invalidation_is_per_scene(self) -> None:
         data = validate_timeline(self.project, self.timeline())

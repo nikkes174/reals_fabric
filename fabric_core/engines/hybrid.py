@@ -18,7 +18,7 @@ from ..config import ROOT, load_config
 from ..timeline.models import file_digest, load_timeline, project_file, scene_cache_key
 from ..timeline.events import resolve_timeline_events
 from ..timeline.validation import validate_timeline
-from ..presets import get_preset
+from ..presets import creative_guardrail_issues, get_preset
 from .base import emit_output_line
 from .hyperframes import HyperFramesEngine
 from .remotion import RemotionEngine
@@ -276,7 +276,21 @@ class HybridRenderer:
         self.root, raw = load_timeline(project)
         if engine_override:
             raw["engine"] = engine_override
-        self.timeline = validate_timeline(self.root, raw)
+        try:
+            self.timeline = validate_timeline(self.root, raw)
+        except Exception as exc:
+            preset_id = raw.get("creative_preset")
+            if isinstance(preset_id, str):
+                try:
+                    issues = creative_guardrail_issues(raw, preset_id)
+                except Exception:
+                    issues = []
+                if issues:
+                    report = {"creative_preset": preset_id, "pre_render_status": "failed",
+                              "visual_review_status": "not_started", "findings": issues,
+                              "note": "Проверены только заявленные метрики; произвольный JS/React автоматически не анализируется."}
+                    _atomic_json(self.root / ".fabric" / "quality-report.json", report)
+            raise
         self.adapters: dict[str, Any] | None = None
         self.cache = self.root / ".fabric" / "cache" / "scenes"
         self.cache.mkdir(parents=True, exist_ok=True)
@@ -285,6 +299,7 @@ class HybridRenderer:
         self._render_state_path: Path | None = None
         self._job_state: dict[str, Any] | None = None
         self._completed_scenes: list[str] = []
+        self._creative_preflight: dict[str, Any] = {"status": "not_configured", "findings": [], "unverified_scenes": []}
 
     def selected_engine(self) -> str:
         names = {scene["engine"] for scene in self.timeline["scenes"] if scene["engine"] != "source"}
@@ -416,6 +431,16 @@ class HybridRenderer:
 
     def _render_work(self, *, selected: list[str] | None, output_override: Path | None, performance: str) -> Path:
         resolved_events = resolve_timeline_events(self.root, self.timeline)
+        self._creative_preflight = self._creative_preflight_report()
+        failed_sfx = [item for item in self._creative_preflight.get("sfx_level_checks", []) if item["status"] == "failed"]
+        if failed_sfx:
+            _atomic_json(self.root / ".fabric" / "quality-report.json", {
+                "creative_preset": self.timeline.get("creative_preset"), "pre_render_status": "failed",
+                "sfx_level_checks": self._creative_preflight["sfx_level_checks"],
+                "findings": self._creative_preflight["findings"], "visual_review_status": "not_started"})
+            first = failed_sfx[0]
+            raise ValueError(f"SFX {first['source']} превышает лимит пресета: {first['adjusted_peak_dbfs']:.2f} "
+                             f"dBFS, допустимо {first['maximum_dbfs']:.2f} dBFS. Уменьшите громкость дорожки.")
         event_frames = {event["id"]: event["frame"] for event in resolved_events}
         for track in self.timeline.get("audio_tracks", []):
             event_id = track.get("start_event")
@@ -475,18 +500,25 @@ class HybridRenderer:
                         self._validate_source_duration(source, scene)
                         shutil.copy2(source, tmp)
                     else:
+                        preset_id = self.timeline.get("creative_preset")
                         self._adapters()[engine_name].render_scene(self.root, scene, tmp,
                                                                   fps=self.timeline["fps"], width=self.timeline["width"],
                                                                   height=self.timeline["height"], duration_frames=scene["duration_frames"],
-                                                                  performance=performance)
+                                                                  performance=performance,
+                                                                  creative_preset=preset_id,
+                                                                  guardrails=get_preset(preset_id)["guardrails"] if preset_id else {})
                     if not tmp.is_file():
                         raise RuntimeError(f"Сцена {scene['id']} не создала файл результата")
                     validation = self._inspect_cached_scene(tmp, scene, event_times)
                     if not validation["valid"]:
                         failed = self._preserve_failed_scene(tmp, scene, validation)
+                        if engine_name == "hyperframes":
+                            self._adapters()[engine_name].record_render_failure(scene["id"], str(validation["reason"]))
                         raise RuntimeError(f"Результат сцены {scene['id']} отклонён: {validation['reason']}. "
                                            f"Результат и вывод FFprobe сохранены в {failed}")
                     tmp.replace(cached)
+                    if engine_name == "hyperframes":
+                        self._adapters()[engine_name].record_render_success(scene)
                 except Exception as exc:
                     if tmp.is_file():
                         failed = self._preserve_failed_scene(tmp, scene, {
@@ -566,7 +598,7 @@ class HybridRenderer:
         report_path = self.root / ".fabric" / "render-report.json"
         report_path.parent.mkdir(parents=True, exist_ok=True)
         self._record_progress("quality_control")
-        report["quality_control"] = self._write_quality_report(output)
+        report["quality_control"] = self._write_quality_report(output, resolved_events)
         quality_path = self.root / ".fabric" / "quality-report.json"
         quality_path.write_text(json.dumps(report["quality_control"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -584,7 +616,102 @@ class HybridRenderer:
         diagnostic.write_text(json.dumps(details, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return destination
 
-    def _write_quality_report(self, output: Path) -> dict[str, Any]:
+    def _creative_preflight_report(self) -> dict[str, Any]:
+        preset_id = self.timeline.get("creative_preset")
+        if not preset_id:
+            return {"status": "not_configured", "findings": [], "unverified_scenes": []}
+        findings: list[dict[str, Any]] = []
+        unverified = [scene["id"] for scene in self.timeline["scenes"] if not scene.get("creative_metrics")]
+        unscanned = [scene["id"] for scene in self.timeline["scenes"] if not scene.get("composition")]
+        sfx_checks: list[dict[str, Any]] = []
+        ceiling = float(get_preset(preset_id)["guardrails"]["sfx_peak_dbfs_max"])
+        for track in self.timeline.get("audio_tracks", []):
+            if track.get("role") != "sfx":
+                continue
+            source = project_file(self.root, track["source"], label="SFX audio")
+            measured = _audio_loudness(source)
+            source_peak = measured.get("true_peak_dbfs")
+            gain = float(track.get("volume", 1.0))
+            actual_peak = (float(source_peak) + 20 * math.log10(gain)) if isinstance(source_peak, (int, float)) and gain > 0 else None
+            frame = track.get("_resolved_start_frame", track.get("start_frame", 0))
+            check = {"source": track["source"], "scene_id": "timeline", "frame": frame,
+                     "time_seconds": frame / self.timeline["fps"] if isinstance(frame, int) else None,
+                     "category": track.get("category", "unknown"), "source_true_peak_dbfs": source_peak,
+                     "gain": gain, "adjusted_peak_dbfs": actual_peak, "maximum_dbfs": ceiling,
+                     "status": "unavailable" if actual_peak is None else "passed" if actual_peak <= ceiling else "failed"}
+            sfx_checks.append(check)
+            if check["status"] == "failed":
+                findings.append({"scene_id": "timeline", "frame": frame, "time_seconds": check["time_seconds"],
+                                 "rule": "sfx_peak_dbfs", "actual": actual_peak, "allowed": ceiling,
+                                 "recommendation": f"Уменьшите volume дорожки {track['source']} до разрешённого пика."})
+        placeholder_patterns = (("ReelKit template", "service_template_text"), ("lorem ipsum", "placeholder_text"),
+                                ("replace with your", "placeholder_text"), ("your text here", "placeholder_text"))
+        for scene in self.timeline["scenes"]:
+            composition = scene.get("composition")
+            if not composition:
+                continue
+            path = project_file(self.root, composition, label=f"сцена {scene['id']} / composition")
+            try:
+                content = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for marker, rule in placeholder_patterns:
+                match = re.search(re.escape(marker), content, re.IGNORECASE)
+                if match:
+                    findings.append({"scene_id": scene["id"], "frame": scene["start_frame"], "rule": rule,
+                                     "time_seconds": scene["start_frame"] / self.timeline["fps"],
+                                     "actual": marker, "allowed": "no visible template/placeholder copy",
+                                     "recommendation": "Удалите служебный текст или замените его содержимым проекта.",
+                                     "source_file": composition})
+        preflight_status = ("failed" if any(item["status"] == "failed" for item in sfx_checks) else
+                            "review" if findings or unverified or any(item["status"] == "unavailable" for item in sfx_checks)
+                            else "passed")
+        return {"status": preflight_status, "findings": findings, "sfx_level_checks": sfx_checks,
+                "unverified_scenes": unverified, "unscanned_scenes": unscanned,
+                "verification_scope": "creative_metrics are author-declared; arbitrary JavaScript/React is not statically analyzed"}
+
+    def _event_sync_report(self, resolved_events: list[dict[str, Any]]) -> dict[str, Any]:
+        fps = float(self.timeline["fps"])
+        audio_frames = {track.get("start_event"): track.get("_resolved_start_frame", track.get("start_frame", 0))
+                       for track in self.timeline.get("audio_tracks", []) if track.get("start_event")}
+        event_frames = {event["id"]: int(event["frame"]) for event in resolved_events}
+        comparisons: list[dict[str, Any]] = []
+        unpaired: list[str] = []
+        for scene in self.timeline["scenes"]:
+            composition = scene.get("composition")
+            if not composition:
+                continue
+            path = project_file(self.root, composition, label=f"сцена {scene['id']} / composition")
+            try:
+                html = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for tag in re.findall(r"<[^>]+>", html):
+                event_match = re.search(r"data-fabric-event-id=['\"]([^'\"]+)['\"]", tag, re.IGNORECASE)
+                start_match = re.search(r"data-start=['\"]([^'\"]+)['\"]", tag, re.IGNORECASE)
+                if not event_match or not start_match:
+                    continue
+                event_id = event_match.group(1)
+                try:
+                    visual_frame = int(scene["start_frame"]) + round(float(start_match.group(1)) * fps)
+                except (TypeError, ValueError):
+                    unpaired.append(event_id)
+                    continue
+                expected_frame = event_frames.get(event_id)
+                audio_frame = audio_frames.get(event_id, expected_frame)
+                if expected_frame is None or audio_frame is None:
+                    unpaired.append(event_id)
+                    continue
+                delta = abs(visual_frame - int(audio_frame))
+                comparisons.append({"event_id": event_id, "scene_id": scene["id"], "visual_frame": visual_frame,
+                                    "audio_frame": int(audio_frame), "delta_frames": delta,
+                                    "status": "passed" if delta <= 1 else "failed"})
+        return {"status": ("failed" if any(row["status"] == "failed" for row in comparisons) else
+                            "passed" if comparisons and not unpaired else "unverified"),
+                "tolerance_frames": 1, "comparisons": comparisons, "unpaired_event_ids": sorted(set(unpaired)),
+                "note": "Сверяются только элементы с data-fabric-event-id и заявленные таймкоды audio_tracks/events."}
+
+    def _write_quality_report(self, output: Path, resolved_events: list[dict[str, Any]]) -> dict[str, Any]:
         media = _probe(output)
         video = next(item for item in media.get("streams", []) if item.get("codec_type") == "video")
         audio = next((item for item in media.get("streams", []) if item.get("codec_type") == "audio"), None)
@@ -596,6 +723,8 @@ class HybridRenderer:
             except (OSError, ValueError, TypeError, AttributeError):
                 target_lufs = -14.0
             audio_quality = _audio_loudness(output, target_lufs)
+        preset_id = self.timeline.get("creative_preset")
+        sfx_checks = [dict(item) for item in self._creative_preflight.get("sfx_level_checks", [])]
         frames_dir = self.root / ".fabric" / "qc" / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
         sampled: list[Path] = []
@@ -629,12 +758,50 @@ class HybridRenderer:
                 contact_sheet = str(target)
         except ImportError:
             pass
+        peak = audio_quality.get("true_peak_dbfs") if audio_quality else None
+        clipping_status = ("not_applicable" if peak is None else "failed" if peak >= 0 else
+                           "review" if peak > -1 else "passed")
+        creative_findings = list(self._creative_preflight.get("findings", []))
+        if clipping_status == "failed":
+            creative_findings.append({"scene_id": "timeline", "frame": None, "time_seconds": None,
+                                      "rule": "audio_clipping", "actual": peak, "allowed": "< 0 dBFS",
+                                      "recommendation": "Уменьшите общий уровень и повторите мастеринг."})
+        for check in sfx_checks:
+            if check["status"] == "failed":
+                source_track = next((track for track in self.timeline.get("audio_tracks", [])
+                                     if track.get("source") == check["source"] and track.get("role") == "sfx"), {})
+                frame = source_track.get("_resolved_start_frame", source_track.get("start_frame"))
+                creative_findings.append({"scene_id": "timeline", "frame": frame,
+                                          "time_seconds": frame / self.timeline["fps"] if isinstance(frame, int) else None,
+                                          "rule": "sfx_peak_dbfs", "actual": check["adjusted_peak_dbfs"],
+                                          "allowed": check["maximum_dbfs"],
+                                          "recommendation": "Уменьшите громкость SFX и повторите рендер."})
+        creative_findings.extend({"scene_id": row.get("scene_id", "timeline"), "frame": row.get("audio_frame"),
+                                  "time_seconds": row.get("audio_frame") / self.timeline["fps"] if row.get("audio_frame") is not None else None,
+                                  "rule": "visual_audio_event_sync", "actual": row.get("delta_frames"),
+                                  "allowed": 1, "recommendation": "Сдвиньте визуальное событие к опорному аудиособытию."}
+                                 for row in self._event_sync_report(resolved_events)["comparisons"]
+                                 if row["status"] == "failed")
         return {"technical_status": "passed", "checks": {"format": "MP4", "video_codec": video.get("codec_name"),
                 "width": video.get("width"), "height": video.get("height"), "fps": _ratio(video.get("avg_frame_rate")),
                 "duration_seconds": duration, "audio_codec": audio.get("codec_name") if audio else None,
                 "audio_present": bool(audio), "expected_audio_present": not self._expected_audio or bool(audio)},
                 "audio_quality": audio_quality,
                 "audio_review_status": (audio_quality.get("status") if audio_quality else "not_applicable"),
+                "audio_clipping_status": clipping_status,
+                "sfx_level_checks": sfx_checks,
+                "event_sync": self._event_sync_report(resolved_events),
+                "creative_qc": {"status": ("failed" if creative_findings else
+                                              "review" if self._creative_preflight["status"] == "review" or
+                                              clipping_status == "review" or any(row["status"] == "unavailable" for row in sfx_checks) else "passed"),
+                                "pre_render_status": self._creative_preflight["status"],
+                                "declared_metric_scope": self._creative_preflight.get("verification_scope"),
+                                "unverified_scenes": self._creative_preflight.get("unverified_scenes", []),
+                                "unscanned_scenes": self._creative_preflight.get("unscanned_scenes", []),
+                                "findings": creative_findings,
+                                "actual_ocr_text_overlap": "not_measured",
+                                "actual_camera_zoom": "not_measured_by_available_ffmpeg_filters",
+                                "template_scan": "partial" if self._creative_preflight.get("unscanned_scenes") else "completed"},
                 "sampled_frames": [str(path) for path in sampled], "contact_sheet": contact_sheet,
                 "visual_review_status": "pending_visual_inspection",
                 "visual_findings": [],
@@ -978,19 +1145,18 @@ class HybridRenderer:
         ducking = self.timeline.get("audio_ducking", {})
         if ducking.get("enabled"):
             voices = audio_roles.get("voice", [])
-            if voices:
-                if len(voices) == 1:
-                    filters.append(f"{voices[0]}asplit=2[voicekeep][voiceside]")
-                else:
-                    filters.append(f"{''.join(voices)}amix=inputs={len(voices)}:duration=longest:normalize=0,"
-                                   "asplit=2[voicekeep][voiceside]")
-                    audio_labels = [label for label in audio_labels if label not in voices]
-                    audio_labels.append("[voicekeep]")
-                voice_sidechain = "[voiceside]"
-                if len(voices) == 1:
-                    audio_labels = ["[voicekeep]" if label == voices[0] else label for label in audio_labels]
+            music_tracks = audio_roles.get("music", [])
+            if voices and music_tracks:
+                voice_input = voices[0]
+                if len(voices) > 1:
+                    filters.append(f"{''.join(voices)}amix=inputs={len(voices)}:duration=longest:normalize=0[voicemix]")
+                    voice_input = "[voicemix]"
+                voice_outputs = ["[voicekeep]", *(f"[voiceside{index}]" for index in range(len(music_tracks)))]
+                filters.append(f"{voice_input}asplit={len(voice_outputs)}{''.join(voice_outputs)}")
+                audio_labels = [label for label in audio_labels if label not in voices]
+                audio_labels.append("[voicekeep]")
                 ducked_music: dict[str, str] = {}
-                for index, label in enumerate(audio_roles.get("music", [])):
+                for index, (label, voice_sidechain) in enumerate(zip(music_tracks, voice_outputs[1:])):
                     output_label = f"duckedmusic{index}"
                     filters.append(
                         f"{label}{voice_sidechain}sidechaincompress="
@@ -1000,8 +1166,7 @@ class HybridRenderer:
                         f"release={float(ducking.get('release_ms', 300)):.3f}[{output_label}]"
                     )
                     ducked_music[label] = f"[{output_label}]"
-                if ducked_music:
-                    audio_labels = [ducked_music.get(label, label) for label in audio_labels]
+                audio_labels = [ducked_music.get(label, label) for label in audio_labels]
 
         if audio_labels:
             if len(audio_labels) == 1:

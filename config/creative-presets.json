@@ -3,38 +3,93 @@
   "presets": {
     "interior_premium": {
       "label": "Премиальный интерьер",
-      "description": "Спокойный показ пространства с минимальной камерой и чистой типографикой.",
+      "description": "Спокойный показ пространства с чистыми склейками, медленной камерой и сдержанным звуком.",
       "legacy_style": "premium",
       "reelkit": {"style": "marker", "intensity": "minimal", "scene_tone": "calm", "profile": "expert-clip", "subtitles": "accent"},
-      "guardrails": {"max_zoom": 1.06, "camera_motion": "slow_continuous", "transition_frames_max": 10, "voice_priority": true, "spring_motion": false}
+      "guardrails": {
+        "max_zoom": 1.06, "max_speed": 0.025, "max_acceleration": 0.05,
+        "allowed_animations": ["linear", "ease"], "spring_motion": false, "max_camera_controllers": 1,
+        "camera_shake_allowed": false, "max_shake_intensity": 0,
+        "allowed_transition_categories": ["cut", "dissolve", "fade"], "transition_frames_max": 10,
+        "fullscreen_height_ratio": [0.65, 0.75], "safe_zone_ratio": 0.06,
+        "headline_font_px": [72, 120], "caption_font_px": [48, 88],
+        "allowed_sfx_categories": ["soft", "ui_soft", "check_soft", "save_soft"],
+        "forbidden_sfx_categories": ["arcade", "8bit", "cartoon", "spring", "impact_aggressive"],
+        "sfx_peak_dbfs_max": -8, "sfx_max_events_per_10_seconds": 2,
+        "voice_priority": true
+      }
     },
     "expert_reels": {
       "label": "Экспертный Reels",
-      "description": "Понятная подача с приоритетом дикторской речи и сдержанной графикой.",
+      "description": "Разборчивая экспертная подача с умеренным движением, иерархичной графикой и редкими звуковыми акцентами.",
       "legacy_style": "premium",
       "reelkit": {"style": "marker", "intensity": "minimal", "scene_tone": "calm", "profile": "expert-clip", "subtitles": "typewriter"},
-      "guardrails": {"max_zoom": 1.06, "camera_motion": "slow_continuous", "transition_frames_max": 10, "voice_priority": true, "spring_motion": false}
+      "guardrails": {
+        "max_zoom": 1.08, "max_speed": 0.04, "max_acceleration": 0.08,
+        "allowed_animations": ["linear", "ease"], "spring_motion": false, "max_camera_controllers": 1,
+        "camera_shake_allowed": false, "max_shake_intensity": 0,
+        "allowed_transition_categories": ["cut", "dissolve", "fade", "wipe"], "transition_frames_max": 12,
+        "fullscreen_height_ratio": [0.45, 0.85], "safe_zone_ratio": 0.05,
+        "headline_font_px": [68, 124], "caption_font_px": [44, 92],
+        "allowed_sfx_categories": ["soft", "ui_soft", "transition_soft", "emphasis_soft"],
+        "forbidden_sfx_categories": ["arcade", "8bit", "cartoon", "spring"],
+        "sfx_peak_dbfs_max": -6, "sfx_max_events_per_10_seconds": 3,
+        "voice_priority": true
+      }
     },
     "product_advertising": {
       "label": "Реклама продукта",
-      "description": "Акцент на свойствах продукта, доказательствах и ясном рекламном сообщении.",
+      "description": "Выразительная демонстрация продукта с контролируемыми акцентами и ясной рекламной иерархией.",
       "legacy_style": "advertising",
       "reelkit": {"style": "Brand", "intensity": "moderate", "scene_tone": "feature", "profile": "ad", "subtitles": "accent"},
-      "guardrails": {"max_zoom": 1.08, "camera_motion": "slow_continuous", "transition_frames_max": 12, "voice_priority": true, "spring_motion": false}
+      "guardrails": {
+        "max_zoom": 1.12, "max_speed": 0.08, "max_acceleration": 0.16,
+        "allowed_animations": ["linear", "ease", "overshoot"], "spring_motion": false, "max_camera_controllers": 1,
+        "camera_shake_allowed": false, "max_shake_intensity": 0,
+        "allowed_transition_categories": ["cut", "dissolve", "fade", "wipe", "slide", "zoom"], "transition_frames_max": 12,
+        "fullscreen_height_ratio": [0.4, 0.9], "safe_zone_ratio": 0.05,
+        "headline_font_px": [72, 132], "caption_font_px": [44, 96],
+        "allowed_sfx_categories": ["soft", "ui_soft", "product", "emphasis_soft", "transition_soft"],
+        "forbidden_sfx_categories": ["arcade", "8bit", "cartoon", "spring", "impact_aggressive"],
+        "sfx_peak_dbfs_max": -5, "sfx_max_events_per_10_seconds": 4,
+        "voice_priority": true
+      }
     },
     "cinematic": {
       "label": "Кинематографичный",
-      "description": "Плавные планы, редкие переходы и выраженный ритм без лишних графических эффектов.",
+      "description": "Медленный ритм, длинные движения и редкие мягкие переходы с минимальной графикой.",
       "legacy_style": "premium",
       "reelkit": {"style": "marker", "intensity": "minimal", "scene_tone": "calm", "profile": "expert-clip", "subtitles": "accent"},
-      "guardrails": {"max_zoom": 1.06, "camera_motion": "slow_continuous", "transition_frames_max": 12, "voice_priority": true, "spring_motion": false}
+      "guardrails": {
+        "max_zoom": 1.05, "max_speed": 0.018, "max_acceleration": 0.035,
+        "allowed_animations": ["linear", "ease"], "spring_motion": false, "max_camera_controllers": 1,
+        "camera_shake_allowed": false, "max_shake_intensity": 0,
+        "allowed_transition_categories": ["cut", "dissolve", "fade"], "transition_frames_max": 18,
+        "fullscreen_height_ratio": [0.5, 0.8], "safe_zone_ratio": 0.07,
+        "headline_font_px": [64, 112], "caption_font_px": [42, 84],
+        "allowed_sfx_categories": ["soft", "ambience", "transition_soft"],
+        "forbidden_sfx_categories": ["arcade", "8bit", "cartoon", "spring", "impact_aggressive"],
+        "sfx_peak_dbfs_max": -10, "sfx_max_events_per_10_seconds": 1,
+        "voice_priority": true
+      }
     },
     "sports_dynamic": {
       "label": "Спорт и динамика",
-      "description": "Более плотный монтаж с контролируемым движением и чистым разборчивым голосом.",
+      "description": "Плотный энергичный монтаж с ограниченной тряской и быстрыми, но читаемыми акцентами.",
       "legacy_style": "dynamic",
       "reelkit": {"style": "marker", "intensity": "active", "scene_tone": "punchy", "profile": "entertaining", "subtitles": "accent"},
-      "guardrails": {"max_zoom": 1.10, "camera_motion": "continuous", "transition_frames_max": 8, "voice_priority": true, "spring_motion": false}
+      "guardrails": {
+        "max_zoom": 1.15, "max_speed": 0.28, "max_acceleration": 0.7,
+        "allowed_animations": ["linear", "ease", "spring", "overshoot"], "spring_motion": true, "max_camera_controllers": 2,
+        "camera_shake_allowed": true, "max_shake_intensity": 0.15,
+        "allowed_transition_categories": ["cut", "dissolve", "fade", "wipe", "slide", "whip", "zoom"], "transition_frames_max": 8,
+        "fullscreen_height_ratio": [0.35, 0.92], "safe_zone_ratio": 0.04,
+        "headline_font_px": [76, 144], "caption_font_px": [46, 104],
+        "allowed_sfx_categories": ["soft", "sports", "crowd", "impact_controlled", "transition", "emphasis"],
+        "forbidden_sfx_categories": ["8bit", "cartoon", "spring"],
+        "sfx_peak_dbfs_max": -3, "sfx_max_events_per_10_seconds": 8,
+        "voice_priority": true
+      }
     }
   }
 }

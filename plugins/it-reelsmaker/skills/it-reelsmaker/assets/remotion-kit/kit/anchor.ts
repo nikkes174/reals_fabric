@@ -6,6 +6,10 @@
 export type Box = { x: number; y: number; w: number; h: number };
 export type Shot = { t: number; z: number; cx: number; cy: number; drift?: number; whip?: boolean };
 export type Cam = { z: number; cx: number; cy: number; blur: number };
+export type CameraGuardrails = {
+  max_zoom?: number; max_speed?: number; max_acceleration?: number;
+  camera_shake_allowed?: boolean; max_shake_intensity?: number;
+};
 // the camera's clamp geometry: the framed window and the video's cover in it; null — the whole 1080×1920 frame
 export type CamView = { win: Box; video: Box } | null;
 // a span of the rough cut's PICTURE (a picture shot; captions.json shots, or segments in a cut made before them):
@@ -79,44 +83,100 @@ const shotAt = (s: Shot, next: Shot | undefined, t: number, end: number, view?: 
   const k = unit(t, s.t, Math.max(s.t + 0.01, next ? next.t : end));
   return fitCamera(s.z * (1 + (s.drift ?? 0) * k), s.cx, s.cy, view);
 };
-export const cameraAt = (shots: Shot[], t: number, end: number, fps: number, view?: CamView): Cam => {
-  let i = -1;
-  shots.forEach((s, k) => { if (s.t <= t + 1e-6) i = k; });
-  const win = view?.win ?? FULL;
-  if (i < 0) return fitCamera(1, win.x + win.w / 2, win.y + win.h / 2, view);
-  const cam = shotAt(shots[i], shots[i + 1], t, end, view);
-  const p = (t - shots[i].t) * fps / WHIP;
-  if (!shots[i].whip || i === 0 || p >= 1) return cam;
-  const prev = shotAt(shots[i - 1], shots[i], shots[i].t, end, view); // where the previous shot ended (with its drift)
-  const e = easeOut(Math.max(0, p));
-  return { z: prev.z + (cam.z - prev.z) * e, cx: prev.cx + (cam.cx - prev.cx) * e, cy: prev.cy + (cam.cy - prev.cy) * e,
-    blur: Math.sin(Math.PI * Math.max(0, p)) * WHIP_BLUR };
+const limitZoom = (rawAt: (time: number) => number, t: number, fps: number, policy?: CameraGuardrails): number => {
+  const cap = policy?.max_zoom ?? Number.POSITIVE_INFINITY;
+  if (!policy || (!Number.isFinite(policy.max_speed) && !Number.isFinite(policy.max_acceleration))) {
+    return Math.max(1, Math.min(cap, rawAt(t)));
+  }
+  const dt = 1 / fps;
+  const now = Math.max(0, t);
+  const prior = Math.max(0, now - dt);
+  const prior2 = Math.max(0, now - 2 * dt);
+  const z0 = Math.max(1, Math.min(cap, rawAt(prior2)));
+  const z1 = Math.max(1, Math.min(cap, rawAt(prior)));
+  const wanted = Math.max(1, Math.min(cap, rawAt(now)));
+  const speed = Number.isFinite(policy.max_speed) ? Math.max(0, policy.max_speed!) : Number.POSITIVE_INFINITY;
+  const acceleration = Number.isFinite(policy.max_acceleration) ? Math.max(0, policy.max_acceleration!) : Number.POSITIVE_INFINITY;
+  const previousVelocity = z1 - z0;
+  const wantedVelocity = Math.max(-speed * dt, Math.min(speed * dt, wanted - z1));
+  const limitedVelocity = Math.max(previousVelocity - acceleration * dt * dt,
+    Math.min(previousVelocity + acceleration * dt * dt, wantedVelocity));
+  return Math.max(1, Math.min(cap, z1 + limitedVelocity));
+};
+
+const limitPosition = (rawAt: (time: number) => Cam, t: number, fps: number, policy: CameraGuardrails): { cx: number; cy: number } => {
+  const dt = 1 / fps;
+  const now = Math.max(0, t);
+  const prior = Math.max(0, now - dt);
+  const prior2 = Math.max(0, now - 2 * dt);
+  const a = rawAt(prior2);
+  const b = rawAt(prior);
+  const c = rawAt(now);
+  const speed = Number.isFinite(policy.max_speed) ? Math.max(0, policy.max_speed!) * 1920 : Number.POSITIVE_INFINITY;
+  const acceleration = Number.isFinite(policy.max_acceleration) ? Math.max(0, policy.max_acceleration!) * 1920 : Number.POSITIVE_INFINITY;
+  const clampVector = (x: number, y: number, maximum: number): [number, number] => {
+    const magnitude = Math.hypot(x, y);
+    return magnitude > maximum ? [x * maximum / magnitude, y * maximum / magnitude] : [x, y];
+  };
+  const [vx0, vy0] = clampVector(b.cx - a.cx, b.cy - a.cy, speed * dt);
+  const [wantedX, wantedY] = clampVector(c.cx - b.cx, c.cy - b.cy, speed * dt);
+  const [dvx, dvy] = clampVector(wantedX - vx0, wantedY - vy0, acceleration * dt * dt);
+  const [vx, vy] = clampVector(vx0 + dvx, vy0 + dvy, speed * dt);
+  return { cx: b.cx + vx, cy: b.cy + vy };
+};
+
+export const cameraAt = (shots: Shot[], t: number, end: number, fps: number, view?: CamView,
+  policy?: CameraGuardrails): Cam => {
+  const rawAt = (time: number): Cam => {
+    let i = -1;
+    shots.forEach((s, k) => { if (s.t <= time + 1e-6) i = k; });
+    const win = view?.win ?? FULL;
+    if (i < 0) return fitCamera(1, win.x + win.w / 2, win.y + win.h / 2, view);
+    const cam = shotAt(shots[i], shots[i + 1], time, end, view);
+    const p = (time - shots[i].t) * fps / WHIP;
+    if (!shots[i].whip || i === 0 || p >= 1 || policy?.camera_shake_allowed === false) return cam;
+    const prev = shotAt(shots[i - 1], shots[i], shots[i].t, end, view);
+    const e = easeOut(Math.max(0, p));
+    const blurCap = Math.max(0, policy?.max_shake_intensity ?? 1) * 40;
+    return { z: prev.z + (cam.z - prev.z) * e, cx: prev.cx + (cam.cx - prev.cx) * e, cy: prev.cy + (cam.cy - prev.cy) * e,
+      blur: Math.min(blurCap, Math.sin(Math.PI * Math.max(0, p)) * WHIP_BLUR) };
+  };
+  const raw = rawAt(t);
+  if (!policy) return raw;
+  const position = limitPosition(rawAt, t, fps, policy);
+  return { ...fitCamera(limitZoom((time) => rawAt(time).z, t, fps, policy), position.cx, position.cy, view), blur: raw.blur };
 };
 
 /** The template's drift at second t (no camera): each span of the rough cut scales around the frame's center,
  *  1 → 1.05 on even spans and back on odd ones; past the last span, the last one. */
-export const driftZoom = (segments: DriftSegment[], t: number): number => {
+export const driftZoom = (segments: DriftSegment[], t: number, policy?: CameraGuardrails, fps = 30): number => {
   const seg = segments.find((g) => t >= g.out_start && t < g.out_start + g.out_dur) ?? segments[segments.length - 1];
-  if (!seg || ownMotion(seg)) return 1; // a shot with its own move: one motion layer, no drift on it
-  const k = unit(t, seg.out_start, seg.out_start + Math.max(1e-6, seg.out_dur));
-  return seg.i % 2 === 0 ? 1 + DRIFT * k : 1 + DRIFT - DRIFT * k;
+  const rawAt = (time: number): number => {
+    const active = segments.find((g) => time >= g.out_start && time < g.out_start + g.out_dur) ?? segments[segments.length - 1];
+    if (!active || ownMotion(active)) return 1;
+    const k = unit(time, active.out_start, active.out_start + Math.max(1e-6, active.out_dur));
+    return active.i % 2 === 0 ? 1 + DRIFT * k : 1 + DRIFT - DRIFT * k;
+  };
+  if (!seg || ownMotion(seg)) return 1;
+  return policy ? limitZoom(rawAt, t, fps, policy) : rawAt(t);
 };
 
 /** Where point (x, y) of the full-frame rough cut is on screen at second t: through camera.json's shots (camera.md:
  *  x' = (x − cx)·z + 540), else through the drift (around the frame's center), else where it is. */
 export const anchorOnScreen = (x: number, y: number, t: number, camera: Shot[] | null | undefined, segments: DriftSegment[],
-  drift: boolean | null | undefined, end: number, fps = 30): { x: number; y: number } => {
+  drift: boolean | null | undefined, end: number, fps = 30, policy?: CameraGuardrails): { x: number; y: number } => {
   if (camera?.length) {
-    const c = cameraAt(camera, t, end, fps);
+    const c = cameraAt(camera, t, end, fps, undefined, policy);
     return { x: (x - c.cx) * c.z + 540, y: (y - c.cy) * c.z + 960 };
   }
-  const z = drift ? driftZoom(segments, t) : 1;
+  const z = drift ? driftZoom(segments, t, policy, fps) : 1;
   return { x: 540 + (x - 540) * z, y: 960 + (y - 960) * z };
 };
 
 /** The rough cut's scale on screen at second t: the camera's zoom, else the drift's, else 1 (a ring grows with it). */
 export const zoomAt = (t: number, camera: Shot[] | null | undefined, segments: DriftSegment[], drift: boolean | null | undefined,
-  end: number, fps = 30): number => (camera?.length ? cameraAt(camera, t, end, fps).z : drift ? driftZoom(segments, t) : 1);
+  end: number, fps = 30, policy?: CameraGuardrails): number =>
+  (camera?.length ? cameraAt(camera, t, end, fps, undefined, policy).z : drift ? driftZoom(segments, t, policy, fps) : 1);
 
 // a moving anchor: rows [t, x, y, v, s] — seconds from the callout's start, the point on the rough cut, its visibility
 // 0..1 (0 — hidden: the object is lost or out of the shot) and the object's scale from the first row (s, optional, 1);

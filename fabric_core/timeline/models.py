@@ -236,6 +236,9 @@ def scene_cache_key(root: Path, timeline: dict[str, Any], scene: dict[str, Any],
         "dependencies": inputs,
         "canvas": [timeline["width"], timeline["height"], timeline["fps"]],
     }
+    if timeline.get("creative_preset"):
+        payload["creative_policy"] = {"preset": timeline["creative_preset"],
+                                      "guardrails": timeline.get("creative_guardrails")}
     if scene.get("kind", "video") == "overlay":
         payload["start_frame"] = scene["start_frame"]
     canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))

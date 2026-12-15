@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import PROJECT_ENGINES, PROJECT_MODES, project_file, scene_engine
-from ..presets import get_preset, validate_preset
+from ..presets import creative_guardrail_issues, get_preset, transition_category, validate_preset
 
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 XFADES = {"fade", "wipeleft", "wiperight", "slideleft", "slideright", "circleopen", "circleclose", "rectcrop",
@@ -29,6 +29,7 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
         data["creative_preset"] = validate_preset(data["creative_preset"])
         if data["creative_preset"]:
             creative_preset = get_preset(data["creative_preset"])
+            data["creative_guardrails"] = creative_preset["guardrails"]
     width, height = data.get("width"), data.get("height")
     if (not isinstance(width, int) or isinstance(width, bool) or not isinstance(height, int) or isinstance(height, bool)
             or width < 2 or height < 2 or width % 2 or height % 2):
@@ -58,6 +59,8 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
         for field in ("hold_last_frame", "trim_source"):
             if field in scene and not isinstance(scene[field], bool):
                 raise ValueError(f"Сцена {scene_id}: {field} должен быть логическим")
+        if "software_gpu_compatible" in scene and not isinstance(scene["software_gpu_compatible"], bool):
+            raise ValueError(f"Сцена {scene_id}: software_gpu_compatible должен быть логическим")
         if scene.get("hold_last_frame") and scene.get("trim_source"):
             raise ValueError(f"Сцена {scene_id}: hold_last_frame и trim_source нельзя включать одновременно")
         duration = scene.get("duration_frames")
@@ -129,6 +132,11 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
             if frames > maximum:
                 raise ValueError(f"Переход {pair[0]}→{pair[1]} превышает лимит профиля {data['creative_preset']}: "
                                  f"{frames} кадров вместо не более {maximum}")
+            category = transition_category(name)
+            allowed = creative_preset["guardrails"]["allowed_transition_categories"]
+            if category not in allowed:
+                raise ValueError(f"Переход {pair[0]}→{pair[1]}: категория {category!r} запрещена профилем "
+                                 f"{data['creative_preset']}; допустимы {allowed}")
         assets = transition.get("assets", [])
         if not isinstance(assets, list) or any(not isinstance(value, str) for value in assets):
             raise ValueError(f"Переход #{index + 1}: assets должен быть списком относительных путей")
@@ -160,6 +168,15 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
     unused = set(transition_map) - allowed_pairs
     if unused:
         raise ValueError(f"Переходы должны связывать соседние video-сцены: {sorted(unused)}")
+    if creative_preset:
+        issues = creative_guardrail_issues(data, data["creative_preset"])
+        if issues:
+            first = issues[0]
+            timestamp = (f"на кадре {first['frame']} ({first['time_seconds']:.3f} с)" if first.get("frame") is not None
+                         else "без заданного кадра")
+            raise ValueError(f"Нарушение guardrail {first['rule']} в сцене {first['scene_id']} "
+                             f"{timestamp}: фактически {first['actual']}, "
+                             f"допустимо {first['allowed']}. {first['recommendation']}")
     if covered != max(scene["start_frame"] + scene["duration_frames"] for scene in video_scenes):
         raise ValueError("Сумма длительностей с overlap переходов не совпадает с последним кадром проекта")
     duration = data.get("duration_frames", covered)
@@ -178,6 +195,24 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
     if scene_audio not in {"auto", "include", "mute"}:
         raise ValueError("scene_audio должен быть auto, include или mute")
     audio_roles: set[str] = set()
+    sfx_events = data.get("sfx_events", [])
+    if not isinstance(sfx_events, list):
+        raise ValueError("sfx_events должен быть списком")
+    for index, event in enumerate(sfx_events):
+        if not isinstance(event, dict) or not isinstance(event.get("category"), str) or not event["category"].strip():
+            raise ValueError(f"SFX #{index + 1}: задайте category")
+        frame = event.get("start_frame")
+        if not isinstance(frame, int) or isinstance(frame, bool) or not 0 <= frame < duration:
+            raise ValueError(f"SFX #{index + 1}: start_frame должен попадать внутрь проекта")
+        scene_id = event.get("scene_id")
+        if scene_id is not None and scene_id not in seen:
+            raise ValueError(f"SFX #{index + 1}: не найдена сцена {scene_id!r}")
+        if "duration_frames" in event and (not isinstance(event["duration_frames"], int) or isinstance(event["duration_frames"], bool)
+                                           or event["duration_frames"] <= 0 or frame + event["duration_frames"] > duration):
+            raise ValueError(f"SFX #{index + 1}: duration_frames выходит за проект или не является положительным целым числом")
+        peak = event.get("peak_dbfs")
+        if peak is not None and (not isinstance(peak, (int, float)) or isinstance(peak, bool) or not math.isfinite(peak) or peak > 0):
+            raise ValueError(f"SFX #{index + 1}: peak_dbfs должен быть конечным числом не выше 0 dBFS")
     events = data.get("events", [])
     if not isinstance(events, list):
         raise ValueError("events должен быть списком")
@@ -210,8 +245,8 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(ducking, dict) or not isinstance(ducking.get("enabled", False), bool):
         raise ValueError("audio_ducking должен быть объектом с логическим enabled")
     if ducking.get("enabled"):
-        if "voice" not in audio_roles or "music" not in audio_roles:
-            raise ValueError("audio_ducking требует audio_tracks с role voice и role music")
+        if "music" in audio_roles and "voice" not in audio_roles:
+            raise ValueError("audio_ducking при наличии music требует хотя бы одну audio_tracks с role voice")
         ranges = {"threshold": (0.001, 1.0), "ratio": (1.0, 20.0),
                   "attack_ms": (0.1, 5000.0), "release_ms": (1.0, 10000.0)}
         defaults = {"threshold": 0.04, "ratio": 4.0, "attack_ms": 20.0, "release_ms": 300.0}

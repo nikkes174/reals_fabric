@@ -13,7 +13,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 
 Установщик создаёт локальное `.venv` на Python 3.12, ставит недостающие зависимости, генерирует Remotion starter через настоящий `kit.py new` и устанавливает закреплённые npm-пакеты. Если Google Chrome установлен, HyperFrames получает его путь через `HYPERFRAMES_BROWSER_PATH`; отдельный Chromium нужен только при отсутствии системного браузера. Глобальные Python/npm пакеты не устанавливаются. Запуск `fabric.py` через другой Python автоматически переключается на проектную `.venv`, когда она создана.
 
-Относительные пути CLI разрешаются от корня репозитория, поэтому проект можно указать из любого текущего каталога. `fabric.py browser check` один раз запускает Chrome с отдельным временным профилем и возвращает stderr; `fabric.py doctor --deep` добавляет ту же проверку к диагностике. В ограниченной среде Codex Chrome может завершиться из-за GPU-политики песочницы; повторите эту проверку из обычного PowerShell.
+Относительные пути CLI разрешаются от корня репозитория, поэтому проект можно указать из любого текущего каталога. `fabric.py browser check` проверяет запуск, WebGL, аппаратное ускорение, HyperFrames WebM capture и alpha; результат кэшируется по версиям движка/браузера и GPU-конфигурации. В Windows Codex/OpenCode используют локальный runner, если браузер не стартует в песочнице. Его однократная пользовательская установка через `scripts/install_render_runner.ps1` требует явного разрешения. После установки агент самостоятельно отправляет и мониторит задания, без отдельного запуска PowerShell для каждого видео.
 
 Доступны монтажные профили `interior_premium`, `expert_reels`, `product_advertising`, `cinematic` и `sports_dynamic`:
 
@@ -22,7 +22,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\.venv\Scripts\python.exe fabric.py presets apply interior_premium --job demo-001
 ```
 
-Профили используют настройки существующих ReelKit типов. Для timeline-проектов выбранный профиль проверяет максимальную длину переходов и требует ducking, когда одновременно заданы voice и music; он записывается в render report. Ручной визуальный просмотр по-прежнему нужен для проверки камеры и содержания.
+Профили различаются guardrails камеры, переходов, графики, типографики и звука. Timeline-проект передаёт значения через `creative_metrics`; профиль ограничивает Remotion/ReelKit контроллеры и проверяет объявленные значения перед рендером. Для HyperFrames доступны те же параметры через `window.__REALS_FABRIC_CREATIVE__`; авторский HTML обязан подключить их к собственным контроллерам. Произвольный JS/React статически не анализируется. Ручной визуальный просмотр по-прежнему нужен.
 
 Проверить окружение:
 
@@ -94,6 +94,10 @@ python fabric.py engines
 python fabric.py effects --query chart
 python fabric.py motion --id promo --resolution portrait
 python fabric.py render --project workspace/projects/promo
+python fabric.py runner submit --project workspace/projects/promo --performance balanced
+python fabric.py runner status --id <job-id>
+python fabric.py runner logs --id <job-id>
+python fabric.py runner result --id <job-id>
 python fabric.py preview --project workspace/projects/promo
 python fabric.py render --project examples/hyperframes/hybrid-demo
 python fabric.py render --project workspace/projects/promo --quick-preview

@@ -100,6 +100,18 @@ def main() -> int:
     render.add_argument("--scene", action="append", help="принудительно перерендерить указанную сцену (можно повторять)")
     render.add_argument("--performance", choices=("low", "balanced", "high", "auto"), default="balanced")
     render.add_argument("--quick-preview", action="store_true", help="рендерить в .fabric/preview, не заменяя финальный мастер")
+    runner = sub.add_parser("runner", help="локальная очередь безопасных заданий рендеринга Windows")
+    runner_sub = runner.add_subparsers(dest="runner_action", required=True)
+    runner_submit = runner_sub.add_parser("submit", help="поставить проверенный проект в очередь")
+    runner_submit.add_argument("--project", required=True)
+    runner_submit.add_argument("--performance", choices=("low", "balanced", "high", "auto"), default="balanced")
+    runner_submit.add_argument("--quick-preview", action="store_true")
+    for action in ("status", "cancel", "resume", "logs", "result"):
+        command = runner_sub.add_parser(action)
+        command.add_argument("--id", required=True)
+        if action == "logs": command.add_argument("--tail", type=int, default=100)
+    runner_serve = runner_sub.add_parser("serve", help=argparse.SUPPRESS)
+    runner_serve.add_argument("--poll-seconds", type=float, default=0.5)
     args = parser.parse_args()
     try:
         if args.command == "doctor":
@@ -206,6 +218,23 @@ def main() -> int:
                 print(f"Рендер проекта остановлен: {project}")
             else:
                 engine.cancel(args.job)
+        elif args.command == "runner":
+            from fabric_core import render_runner
+            if args.runner_action == "submit":
+                request = render_runner.submit(args.project, args.performance, args.quick_preview)
+                print(json.dumps(request, ensure_ascii=False, indent=2))
+            elif args.runner_action == "serve":
+                render_runner.serve(poll_seconds=args.poll_seconds)
+            elif args.runner_action == "status":
+                print(json.dumps(render_runner.get_status(args.id), ensure_ascii=False, indent=2))
+            elif args.runner_action == "cancel":
+                print(json.dumps(render_runner.cancel(args.id), ensure_ascii=False, indent=2))
+            elif args.runner_action == "resume":
+                print(json.dumps(render_runner.resume(args.id), ensure_ascii=False, indent=2))
+            elif args.runner_action == "logs":
+                print(render_runner.log_text(args.id, args.tail), end="")
+            elif args.runner_action == "result":
+                print(render_runner.result_path(args.id))
         return 0
     except Exception as exc:
         print(f"Ошибка: {exc}", file=sys.stderr)

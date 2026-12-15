@@ -136,6 +136,27 @@ def test_python_and_the_kit_move_an_anchor_the_same(tmp_path):
 
 
 @needs_node
+def test_remotion_camera_receives_and_enforces_preset_guardrails(tmp_path):
+    policy = {"max_zoom": 1.06, "max_speed": 0.025, "max_acceleration": 0.05,
+              "camera_shake_allowed": False, "max_shake_intensity": 0}
+    shots = [{"t": 0, "z": 1.2, "cx": 540, "cy": 960, "drift": 0, "whip": False},
+             {"t": 2, "z": 1.15, "cx": 700, "cy": 900, "drift": 0, "whip": True}]
+    cases = [{"t": t, "shots": shots, "policy": policy} for t in (1, 2, 2.1, 3, 6)]
+    cameras = run_kit("cameraAt(c.shots,c.t,8,30,undefined,c.policy)", cases, tmp_path)
+    assert all(camera["z"] <= policy["max_zoom"] for camera in cameras)
+    assert cameras[-1]["blur"] == 0
+    z_before = run_kit("cameraAt(c.shots,c.t-1/30,8,30,undefined,c.policy).z", cases, tmp_path)
+    assert all(abs(camera["z"] - prior) <= policy["max_speed"] / 30 + 1e-9 for camera, prior in zip(cameras, z_before))
+    position_before = run_kit("cameraAt(c.shots,c.t-1/30,8,30,undefined,c.policy)", cases, tmp_path)
+    assert all(math.hypot(camera["cx"] - prior["cx"], camera["cy"] - prior["cy"])
+               <= policy["max_speed"] * 1920 / 30 + 1e-6 for camera, prior in zip(cameras, position_before))
+    segments = [{"i": 0, "out_start": 0, "out_dur": 8}]
+    drift = run_kit("driftZoom(c.segments,c.t,c.policy,30)",
+                    [{"t": 4, "segments": segments, "policy": policy}], tmp_path)
+    assert drift[0] <= policy["max_zoom"]
+
+
+@needs_node
 def test_python_and_the_kit_time_the_entrance_the_same(tmp_path):
     v = vp()
     cases = [{"tin": tin, "sub": sub} for tin in (0, 5, 8, 10, 14, 16, 18) for sub in (False, True)]

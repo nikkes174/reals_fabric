@@ -101,13 +101,38 @@ npx skills@1.5.13 add https://github.com/heygen-com/hyperframes#v0.10.43 --skill
 
 - Установщик пропускает HyperFrames при Node ниже 22.19 и выводит инструкцию по установке Node.js LTS; Remotion продолжает работать.
 - `python fabric.py browser ensure` устанавливает закреплённый headless shell; после установки он имеет приоритет над системным Chrome/Edge. Если загрузка недоступна, adapter пробует найденный системный браузер.
+- `python fabric.py browser check` отдельно проверяет запуск, WebGL, факт аппаратного ускорения, реальный HyperFrames WebM захват, движение и декодируемый alpha. Проверка кэшируется по версиям браузера/движка и GPU-конфигурации, повторяется после изменения входов или соответствующего сбоя.
+- Изоляция сверена по установленному `runtime/hyperframes/node_modules/hyperframes/dist/chunk-H5HTGMXP.js`: `launchBrowser()` передаёт отдельный `userDataDir` в Puppeteer для ограниченного сетевого профиля, а без него `puppeteer-core/lib/puppeteer/node/ChromeLauncher.js` создаёт временный каталог через `mkdtemp()`. Оба профиля уникальны для каждого запуска браузера; Chrome хранит GPU cache в своём user-data профиле. HyperFrames render worker отключает browser pooling для параллельных workers, которым нужны отдельные браузеры. Наш адаптер дополнительно даёт каждому процессу HyperFrames приватные `TEMP/TMP/TMPDIR`, а его watchdog завершает только дерево этого процесса. Общие файлы установки и конфигурации GPU не являются профилями Chrome; фабрика запускает capture с явным GPU-режимом.
+- На Windows после однократной авторизованной настройки пользовательской задачи `scripts/install_render_runner.ps1` отправляйте рендеры из Codex/OpenCode командами `python fabric.py runner submit --project workspace/projects/<id>`. Runner сам запускает только фиксированную команду `fabric.py render` для валидированного frame-based проекта. Он не принимает команды ОС. Используйте `runner status --id <id>`, `cancel`, `resume`, `logs` и `result`. Установка Scheduled Task требует явного разрешения пользователя; каждый отдельный запуск PowerShell не нужен.
 - Официальный registry и захват URL требуют доступа к интернету; рендер локальных проектов выполняется на компьютере.
 - Для пользовательских полностью офлайн-проектов держите GSAP, шрифты и медиа в папке самого проекта; setup локализует GSAP demos, но не копирует неизвестные шрифты пользователя.
 - Полноэкранная Remotion-сцена в новом таймлайне должна ссылаться на композицию, зарегистрированную в настроенном `runtime/remotion/src/Root.tsx`. Voiceover jobs продолжают использовать прежний Remotion workflow.
+- Пресеты доступны в `config/creative-presets.json`. Передавайте метрики сцены в `creative_metrics.camera`, `creative_metrics.graphics` и `sfx_events`. Например:
+
+```json
+{
+  "creative_preset": "interior_premium",
+  "scenes": [{
+    "id": "room",
+    "duration_frames": 150,
+    "composition": "scenes/room.html",
+    "creative_metrics": {
+      "camera": {"max_zoom": 1.04, "max_speed": 0.02, "max_acceleration": 0.04,
+                  "animation_types": ["linear"], "photo": true, "spring": false, "controllers": 1},
+      "graphics": {"text": [{"id": "headline", "kind": "headline", "font_px": 88,
+                               "x": 0.1, "y": 0.2, "width": 0.8, "height": 0.12}]}
+    }
+  }]
+}
+```
+
+`max_speed` означает нормированную скорость перемещения камеры относительно высоты кадра в секунду и скорость zoom factor в секунду; `max_acceleration` использует те же нормированные единицы в секунду². Координаты и размеры текста указываются долями кадра. Для SFX в `audio_tracks` с `role: "sfx"` задайте `category`; итоговый true peak исходника с учётом gain появится в `.fabric/quality-report.json`.
+
+Guardrails проверяют только явно заявленные метрики и статические маркеры текста в доступном HTML. Они не доказывают поведение произвольного JavaScript/React. В quality report OCR-наложения и движение камеры HTML остаются `not_measured`, если их не проверил отдельный визуальный анализ.
 - Старые voiceover jobs по умолчанию остаются на Remotion. Гибридный движок выбирается через frame-based проект; автоматический перевод старого `job.json` в универсальный timeline ещё не реализован.
 - Автоматический выбор референсной стилистики и достоверный аудит каждого текста/лица остаются задачей агента после просмотра измеренных кадров. Не создаются выдуманные аудиоэффекты, captions или результаты QC.
 
 ### Результат проверки этой рабочей копии — 14.12.2026
 
-Node.js 24.11.1, HyperFrames 0.10.43 и системный Chrome обнаружены. В этой Windows-среде официальный рендер проектов `motion-demo`, `hybrid-demo` и `catalog-demo` останавливается на `Starting frame capture` / `Measuring capture speed`: GPU probe Chrome не отвечает за 15 секунд. `python fabric.py browser ensure` не смог получить управляемый headless shell при ограниченном доступе к сети. Полный MP4 этих проектов не создан; считать их рендеры успешными нельзя. Каталожные композиции приведены к полному HTML-документу, а `data-chart` использует локальные системные шрифты. Повторная строгая проверка `chromatic-radial-split`, `carousel-orbit-1` и `data-chart` не обнаружила lint errors; у `carousel-orbit-1` остаются предупреждения о размере файла и вложенной структуре, у `data-chart` — о размере файла. `--strict-all` остановится на этих предупреждениях. В гибридном демо отдельно получен и проверен FFprobe трёхсекундный сегмент Remotion `examples/hyperframes/hybrid-demo/.fabric/cache/scenes/remotion-intro-87e8dfa23f6e804c67f854bd7be89045d4baa28d31d3124dc8820c097abe606a.mp4` (H.264, 1080×1920, 30 fps, 90 кадров). Для повторной полной проверки сначала запустите `python fabric.py browser ensure`, затем команды рендера из раздела «Примеры» и проверьте итоговый MP4 через FFprobe.
+Node.js 24.11.1, HyperFrames 0.10.43 и системный Chrome обнаружены. В предыдущей проверке в изолированной среде Codex официальный capture останавливался на GPU probe, а `browser ensure` не скачал managed shell из-за ограничения сети. Итоговый MP4 тогда не был создан. Новая staged диагностика и пользовательский render runner подготовлены; production capture и runner Task Scheduler ещё требуют проверки в обычном user session. До неё не считать full hybrid workflow подтверждённым. В гибридном демо ранее проверен FFprobe трёхсекундный Remotion сегмент (H.264, 1080×1920, 30 FPS, 90 кадров); это не подтверждает запуск HyperFrames capture.
 

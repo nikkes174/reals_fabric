@@ -290,7 +290,8 @@ def test_t7_framed_is_drawn_by_the_kit():
     assert [int(v) for v in win.split(",")] == list(rc.FRAMED_WINDOW)
     assert f"const FRAMED_PAD = {rc.FRAMED_PAD};" in reel and f"const FRAMED_LABEL_UP = {rc.FRAMED_LABEL_UP};" in reel
     # the camera clamped to the window, as reels_common.cam_fit
-    assert "cameraAt(p.camera, t, p.captions.duration, KIT_FPS, view)" in reel and "v.x + hx), v.x + v.w - hx)" in anchor
+    assert ("cameraAt(p.camera, t, p.captions.duration, KIT_FPS, view, p.realsFabricCreative?.guardrails)" in reel
+            and "v.x + hx), v.x + v.w - hx)" in anchor)
     # Tailwind's preflight shrank a video wider than its parent (pitfalls.md): every footage video sets maxWidth none
     assert reel.count('maxWidth: "none", maxHeight: "none"') >= 2
     # the caps label: the body font, 600, 28 px, +0.2 em

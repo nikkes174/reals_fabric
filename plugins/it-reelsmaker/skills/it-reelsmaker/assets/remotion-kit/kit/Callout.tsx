@@ -11,7 +11,7 @@
 import React from "react";
 import { interpolate, useCurrentFrame } from "remotion";
 import { CALLOUT, CALLOUT_TIMES, anchorOnScreen, calloutGeometry, pathAt, zoomAt } from "./anchor";
-import type { DriftSegment, PathRow, Shot } from "./anchor";
+import type { CameraGuardrails, DriftSegment, PathRow, Shot } from "./anchor";
 import { Brand, Look, alpha } from "./brand";
 import { fitSize, useFontsReady } from "./Phrase";
 import type { Word } from "./Subtitles";
@@ -178,7 +178,8 @@ const Callout: React.FC<{
 export const CalloutLayer: React.FC<{
   callouts?: CalloutSpec[] | null; brand: Brand; look: Look; fonts: { heading: string; body: string }; bt: ResolvedTone;
   camera?: Shot[] | null; segments: DriftSegment[]; drift?: boolean | null; end: number; scenes?: SceneSpec[] | null; words: Word[];
-}> = ({ callouts, brand, look, fonts, bt, camera, segments, drift, end, scenes, words }) => {
+  cameraPolicy?: CameraGuardrails;
+}> = ({ callouts, brand, look, fonts, bt, camera, segments, drift, end, scenes, words, cameraPolicy }) => {
   const frame = useCurrentFrame();
   const ready = useFontsReady([fonts.heading, fonts.body]); // before the early returns
   if (!callouts?.length) return null;
@@ -193,9 +194,9 @@ export const CalloutLayer: React.FC<{
         const f = frame - f0;
         if (f < 0 || f > Math.round(c.dur * 30)) return null;
         const p = pathAt(c.path, c.anchor, f / 30);
-        const pos = anchorOnScreen(p.x, p.y, t, camera, segments, drift, end);
-        const to = c.to ? anchorOnScreen(c.to[0], c.to[1], t, camera, segments, drift, end) : null;
-        const r = (c.radius ?? 0) * p.s * zoomAt(t, camera, segments, drift, end);
+        const pos = anchorOnScreen(p.x, p.y, t, camera, segments, drift, end, 30, cameraPolicy);
+        const to = c.to ? anchorOnScreen(c.to[0], c.to[1], t, camera, segments, drift, end, 30, cameraPolicy) : null;
+        const r = (c.radius ?? 0) * p.s * zoomAt(t, camera, segments, drift, end, 30, cameraPolicy);
         return <Callout key={c.id} c={c} frame={f} brand={brand} look={look} fonts={fonts} bt={bt} pos={pos} to={to}
           r={r} vis={p.v} ready={ready} />;
       })}

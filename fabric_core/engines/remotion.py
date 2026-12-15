@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -65,13 +67,19 @@ class RemotionEngine:
         if not composition:
             raise ValueError(f"Remotion-сцена {scene.get('id')} должна задать composition_id")
         props = scene.get("props")
-        if not props:
-            props_file = project / ".fabric" / "work" / f"{scene['id']}.props.json"
-            props_file.parent.mkdir(parents=True, exist_ok=True)
-            props_file.write_text("{}\n", encoding="utf-8")
-            props = props_file
-        else:
-            props = project / props
+        props_data: dict[str, Any] = {}
+        if props:
+            props_path = project / props
+            props_data = json.loads(props_path.read_text(encoding="utf-8-sig"))
+            if not isinstance(props_data, dict):
+                raise ValueError(f"Props Remotion-сцены {scene['id']} должны быть JSON-объектом")
+        if options.get("creative_preset"):
+            props_data["realsFabricCreative"] = {"preset": options["creative_preset"],
+                                                   "guardrails": options.get("guardrails") or {}}
+        props_file = project / ".fabric" / "work" / f"{scene['id']}.{os.getpid()}.{time.time_ns()}.props.json"
+        props_file.parent.mkdir(parents=True, exist_ok=True)
+        props_file.write_text(json.dumps(props_data, ensure_ascii=False) + "\n", encoding="utf-8")
+        props = props_file
         output.parent.mkdir(parents=True, exist_ok=True)
         performance = options.get("performance", "balanced")
         concurrency = {"low": 1, "balanced": 2, "auto": 2, "high": 4}.get(performance, 2)
@@ -100,6 +108,7 @@ class RemotionEngine:
             raise
         finally:
             self._active = None
+            props_file.unlink(missing_ok=True)
         if result.returncode or not output.is_file() or output.stat().st_size < 512:
             details = (result.stderr or result.stdout)[-4000:]
             self._last_errors = [details]

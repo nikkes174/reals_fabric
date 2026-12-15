@@ -32,7 +32,7 @@ import { CtaAction } from "./CtaAction";
 import { FlashAt } from "../LightFlash";
 import { onGraphic } from "../anchor";
 import { sceneFrames } from "../series";
-import type { PictureShot } from "../anchor";
+import type { CameraGuardrails, PictureShot } from "../anchor";
 
 const BY_TYPE: Record<string, React.FC<{ c: SceneCtx }>> = {
   hook: Hook, quote: Quote, slogan: Slogan, stat: Stat, list: List, contrast: Contrast, word: WordViz, chat: Chat, ui: Ui, cta: CtaAction,
@@ -321,10 +321,14 @@ const SceneFrame: React.FC<{ spec: SceneSpec; brand: Brand; look: Look; fonts: {
  *  mascot's box top and its time on screen (props.mascot): a full scene it shares the frame with ends its text above it. */
 export const SceneLayer: React.FC<{ scenes?: SceneSpec[] | null; brand: Brand; look: Look; words?: Word[]; scenesOnly?: boolean;
   sceneTone?: string | null; framed?: SceneFrameBox | null; textBottom?: number | null; pictureShots?: PictureShot[] | null;
+  creativeGuardrails?: CameraGuardrails & { spring_motion?: boolean };
   mascotTop?: { top: number; from: number; to: number } | null }> = (p) => {
   const { fps } = useVideoConfig();
   const fonts = useLookFonts(p.look);
-  const bt = withRollTone(resolveBrandTone(p.brand), p.sceneTone);
+  const tone = withRollTone(resolveBrandTone(p.brand), p.sceneTone);
+  const bt = { ...tone,
+    overshoot: p.creativeGuardrails?.spring_motion === false ? false : tone.overshoot,
+    shake: p.creativeGuardrails?.camera_shake_allowed === false ? false : tone.shake };
   const list = playableScenes(p.scenes);
   return (
     <>
