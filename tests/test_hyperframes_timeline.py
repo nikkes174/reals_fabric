@@ -9,6 +9,7 @@ import sys
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from fabric_core.timeline.models import scene_cache_key
@@ -315,6 +316,122 @@ class TimelineValidationTests(unittest.TestCase):
         transparent = pixel(output, 120, 80)
         self.assertGreater(sum(abs(a - b) for a, b in zip(before, blended)), 80)
         self.assertLess(sum(abs(a - b) for a, b in zip(before, transparent)), 45)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") or (ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file(),
+                         "FFmpeg is not installed")
+    def test_sparse_45_second_alpha_overlay_passes_validation(self) -> None:
+        ffmpeg = shutil.which("ffmpeg") or str(ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe")
+        project = self.project / "sparse-alpha-project"
+        project.mkdir()
+        (project / "base.mp4").write_bytes(b"placeholder; source duration is not probed during validation")
+        (project / "overlay.html").write_text(
+            '<div class="clip" id="first" data-start="5.000" data-duration="0.200" data-track-index="0"></div>'
+            '<div class="clip" id="second" data-start="30.000" data-duration="0.200" data-track-index="0"></div>',
+            encoding="utf-8")
+        timeline = {"schema_version": 1, "engine": "hybrid", "mode": "hybrid", "width": 160, "height": 288,
+                    "fps": 30, "duration_frames": 1350,
+                    "scenes": [{"id": "base", "engine": "source", "source": "base.mp4", "duration_frames": 1350},
+                               {"id": "sparse-icons", "engine": "hyperframes", "kind": "overlay",
+                                "composition": "overlay.html", "start_frame": 0, "duration_frames": 1350}],
+                    "output": "output/final.mp4"}
+        (project / "fabric.timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+        overlay = project / "sparse.webm"
+        encoded = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error"]
+        for color, duration, rgba in (("black", "5", "r=0:g=0:b=0:a=0"),
+                                      ("red", "0.2", "r=255:g=0:b=0:a=255"),
+                                      ("black", "24.8", "r=0:g=0:b=0:a=0"),
+                                      ("green", "0.2", "r=0:g=255:b=0:a=255"),
+                                      ("black", "14.8", "r=0:g=0:b=0:a=0")):
+            source = f"color=c={color}:s=160x288:r=30:d={duration},format=rgba,geq={rgba}"
+            encoded += ["-f", "lavfi", "-i", source]
+        graph = ("[0:v]format=rgba[a];[1:v]format=rgba[b];[2:v]format=rgba[c];"
+                 "[3:v]format=rgba[d];[4:v]format=rgba[e];"
+                 "[a][b][c][d][e]concat=n=5:v=1:a=0,format=yuva420p")
+        encoded += ["-filter_complex", graph, "-an", "-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p",
+                    "-auto-alt-ref", "0", "-lossless", "1", str(overlay)]
+        encoded = subprocess.run(encoded, capture_output=True, text=True)
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+
+        renderer = HybridRenderer(project)
+        overlay_scene = renderer.timeline["scenes"][1]
+        event_times = renderer._scene_event_times(overlay_scene, [])
+        self.assertEqual(event_times, [5.0, 30.0])
+        self.assertTrue(_decoded_alpha(overlay), "full-track alpha scan must find brief events between transparent frames")
+        self.assertTrue(renderer._valid_cached_scene(overlay, overlay_scene, event_times),
+                        "visible events in a 45-second transparent track must not be missed by endpoint sampling")
+
+    @unittest.skipUnless(shutil.which("ffmpeg") or (ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file(),
+                         "FFmpeg is not installed")
+    def test_fully_opaque_webm_is_rejected_as_missing_transparency(self) -> None:
+        ffmpeg = shutil.which("ffmpeg") or str(ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe")
+        project = self.project / "opaque-overlay-project"
+        project.mkdir()
+        (project / "base.mp4").write_bytes(b"placeholder; source duration is not probed during validation")
+        (project / "overlay.html").write_text("<html></html>", encoding="utf-8")
+        timeline = {"schema_version": 1, "engine": "hybrid", "mode": "hybrid", "width": 160, "height": 288,
+                    "fps": 30, "duration_frames": 1350,
+                    "scenes": [{"id": "base", "engine": "source", "source": "base.mp4", "duration_frames": 1350},
+                               {"id": "opaque-icons", "engine": "hyperframes", "kind": "overlay",
+                                "composition": "overlay.html", "start_frame": 0, "duration_frames": 1350}],
+                    "output": "output/final.mp4"}
+        (project / "fabric.timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+        opaque = project / "opaque.webm"
+        encoded = subprocess.run([ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+                                  "color=c=red:s=160x288:r=30:d=45", "-an", "-c:v", "libvpx-vp9", "-pix_fmt",
+                                  "yuv420p", str(opaque)], capture_output=True, text=True)
+        self.assertEqual(encoded.returncode, 0, encoded.stderr)
+
+        renderer = HybridRenderer(project)
+        validation = renderer._inspect_cached_scene(opaque, renderer.timeline["scenes"][1])
+        self.assertFalse(validation["valid"])
+        self.assertEqual(validation["reason_code"], "transparency")
+        self.assertIn("прозрачность отсутствует", validation["reason"])
+        self.assertIn("stdout", validation["ffprobe"], "the FFprobe output must be retained in diagnostics")
+        failed = renderer._preserve_failed_scene(opaque, renderer.timeline["scenes"][1], validation)
+        self.assertIsNotNone(failed)
+        self.assertFalse(opaque.exists(), "rejected artifacts must be moved out of the render cache")
+        self.assertTrue(failed.is_file())
+        report = json.loads(failed.with_name(failed.name + ".diagnostic.json").read_text(encoding="utf-8"))
+        self.assertEqual(report["reason_code"], "transparency")
+        self.assertIn("streams", report["ffprobe"]["stdout"])
+
+    def test_cached_scene_diagnostics_separate_duration_resolution_fps_and_video_track(self) -> None:
+        project = self.project / "diagnostic-project"
+        project.mkdir()
+        (project / "base.mp4").write_bytes(b"placeholder")
+        (project / "overlay.html").write_text("<html></html>", encoding="utf-8")
+        timeline = {"schema_version": 1, "engine": "hybrid", "mode": "hybrid", "width": 160, "height": 288,
+                    "fps": 30, "duration_frames": 30,
+                    "scenes": [{"id": "base", "engine": "source", "source": "base.mp4", "duration_frames": 30},
+                               {"id": "icons", "engine": "hyperframes", "kind": "overlay",
+                                "composition": "overlay.html", "start_frame": 0, "duration_frames": 30}],
+                    "output": "output/final.mp4"}
+        (project / "fabric.timeline.json").write_text(json.dumps(timeline), encoding="utf-8")
+        artifact = project / "candidate.webm"
+        artifact.write_bytes(b"x" * 1024)
+        renderer = HybridRenderer(project)
+        scene = renderer.timeline["scenes"][1]
+        stream = {"codec_type": "video", "width": 160, "height": 288, "avg_frame_rate": "30/1",
+                  "duration": "1.000000"}
+
+        cases = (
+            ({"streams": [{**stream, "duration": "0.500000"}], "format": {"duration": "0.500000"}},
+             "duration", "0.500000"),
+            ({"streams": [{**stream, "width": 320}], "format": {"duration": "1.000000"}},
+             "resolution", "320"),
+            ({"streams": [{**stream, "avg_frame_rate": "25/1"}], "format": {"duration": "1.000000"}},
+             "fps", "25.000000"),
+            ({"streams": [{"codec_type": "audio"}], "format": {"duration": "1.000000"}},
+             "no_video", "Видеодорожка отсутствует"),
+        )
+        for media, reason_code, actual_value in cases:
+            with self.subTest(reason_code=reason_code):
+                probe = {"returncode": 0, "stdout": json.dumps(media), "stderr": ""}
+                with patch("fabric_core.engines.hybrid._probe_details", return_value=(media, probe)):
+                    validation = renderer._inspect_cached_scene(artifact, scene)
+                self.assertFalse(validation["valid"])
+                self.assertEqual(validation["reason_code"], reason_code)
+                self.assertIn(actual_value, validation["reason"])
 
     @unittest.skipUnless(shutil.which("ffmpeg") or (ROOT / "runtime" / "tools" / "ffmpeg" / "bin" / "ffmpeg.exe").is_file(),
                          "FFmpeg is not installed")

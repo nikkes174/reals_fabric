@@ -4,10 +4,12 @@ import json
 import hashlib
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -33,15 +35,30 @@ def _tool(name: str) -> str:
     raise EngineUnavailable(f"Не найден {name}; установите его через setup.ps1")
 
 
-def _probe(path: Path) -> dict[str, Any]:
-    result = subprocess.run([_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
-                            text=True, encoding="utf-8", errors="replace", capture_output=True)
-    if result.returncode:
-        raise RuntimeError(f"ffprobe не прочитал {path}: {result.stderr[-2000:]}")
+def _probe_details(path: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
     try:
-        return json.loads(result.stdout)
+        command = [_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)]
+        result = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True)
+    except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+        return None, {"command": None, "returncode": None, "stdout": "", "stderr": str(exc), "error": str(exc)}
+    details: dict[str, Any] = {"command": command, "returncode": result.returncode,
+                               "stdout": result.stdout, "stderr": result.stderr}
+    if result.returncode:
+        details["error"] = "ffprobe returned a non-zero exit code"
+        return None, details
+    try:
+        return json.loads(result.stdout), details
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"ffprobe вернул некорректный JSON для {path}") from exc
+        details["error"] = f"ffprobe returned invalid JSON: {exc}"
+        return None, details
+
+
+def _probe(path: Path) -> dict[str, Any]:
+    media, details = _probe_details(path)
+    if media is None:
+        tail = str(details.get("stderr", ""))[-2000:]
+        raise RuntimeError(f"ffprobe не прочитал {path}: {details.get('error', 'ошибка')} {tail}")
+    return media
 
 
 def _ratio(value: str | None) -> float:
@@ -56,29 +73,123 @@ def _is_still(path: Path) -> bool:
     return path.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
 
 
-def _decoded_alpha(path: Path) -> bool:
-    """Confirm transparent and visible pixels in decoded frames, not just a codec flag."""
-    media = _probe(path)
+def _alpha_frame_flags(data: bytes, width: int = 64, height: int = 114) -> tuple[int, int, int, bool]:
+    """Return decoded frame count, visible frames, transparent frames, and a partial-frame flag."""
+    frame_size = width * height * 4
+    frames = visible_frames = transparent_frames = 0
+    for offset in range(0, len(data) - frame_size + 1, frame_size):
+        alpha = data[offset + 3:offset + frame_size:4]
+        frames += 1
+        if any(value > 4 for value in alpha):
+            visible_frames += 1
+        if any(value < 250 for value in alpha):
+            transparent_frames += 1
+    return frames, visible_frames, transparent_frames, bool(len(data) % frame_size)
+
+
+def _alpha_decode_command(path: Path, position: float | None = None) -> list[str]:
+    decoder = ["-c:v", "libvpx-vp9"] if path.suffix.lower() == ".webm" else []
+    command = [_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", *decoder]
+    if position is not None:
+        command += ["-ss", f"{position:.6f}"]
+    command += ["-i", str(path), "-map", "0:v:0", "-an", "-sn"]
+    if position is not None:
+        command += ["-frames:v", "1"]
+    else:
+        command += ["-fps_mode", "passthrough"]
+    command += ["-vf", "scale=64:114:flags=area,format=rgba", "-pix_fmt", "rgba", "-f", "rawvideo", "pipe:1"]
+    return command
+
+
+def _alpha_sample(path: Path, position: float, timeout: float = 30) -> tuple[int, int, int, str | None]:
+    try:
+        result = subprocess.run(_alpha_decode_command(path, position), capture_output=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 0, 0, 0, str(exc)
+    if result.returncode:
+        return 0, 0, 0, result.stderr.decode("utf-8", "replace")[-2000:]
+    frames, visible, transparent, partial = _alpha_frame_flags(result.stdout)
+    if partial:
+        return frames, visible, transparent, "FFmpeg returned an incomplete RGBA frame"
+    return frames, visible, transparent, None
+
+
+def _inspect_decoded_alpha(path: Path, media: dict[str, Any], event_times: list[float] | None = None) -> dict[str, Any]:
+    """Verify decoded VP9/RGBA alpha across graphic events, then across the full track if needed."""
     stream = next((item for item in media.get("streams", []) if item.get("codec_type") == "video"), None)
-    if not stream:
-        return False
+    if stream is None:
+        return {"valid": False, "reason": "видеодорожка отсутствует для alpha-декодирования"}
     try:
         duration = float(stream.get("duration") or media.get("format", {}).get("duration") or 0)
+        fps = _ratio(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
     except (TypeError, ValueError):
-        duration = 0
-    positions = sorted({0.0, max(0.0, duration * 0.5), max(0.0, duration - 0.02)})
-    for position in positions:
-        decoder = ["-c:v", "libvpx-vp9"] if path.suffix.lower() == ".webm" else []
-        result = subprocess.run([_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", *decoder, "-ss", f"{position:.6f}",
-                                "-i", str(path), "-frames:v", "1", "-vf", "format=rgba", "-f", "rawvideo", "pipe:1"],
-                               capture_output=True, timeout=30)
-        data = result.stdout
-        if result.returncode or len(data) < 4:
+        duration, fps = 0.0, 0.0
+    if not math.isfinite(duration) or duration < 0:
+        duration = 0.0
+
+    # Event anchors and HyperFrames clip start times are useful hints. They are only
+    # an optimization: if they do not prove both states, every decoded frame is scanned.
+    positions: list[float] = []
+    step = 1.0 / fps if fps > 0 else 1.0 / 30.0
+    for event_time in event_times or []:
+        try:
+            anchor = float(event_time)
+        except (TypeError, ValueError):
             continue
-        alphas = data[3::4]
-        if any(alpha > 4 for alpha in alphas) and any(alpha < 250 for alpha in alphas):
-            return True
-    return False
+        if not math.isfinite(anchor) or anchor < 0 or (duration and anchor >= duration):
+            continue
+        for position in (anchor, anchor + step, anchor + 3 * step, anchor + 0.1):
+            if not duration or position < duration:
+                positions.append(max(0.0, position))
+    positions = sorted(set(positions))[:24]
+    visible_frames = transparent_frames = 0
+    event_decode_errors: list[str] = []
+    for position in positions:
+        frames, visible, transparent, error = _alpha_sample(path, position)
+        visible_frames += visible
+        transparent_frames += transparent
+        if error:
+            event_decode_errors.append(error)
+        if visible_frames and transparent_frames:
+            return {"valid": True, "method": "event_samples", "frames_sampled": len(positions),
+                    "visible_samples": visible_frames, "transparent_samples": transparent_frames}
+
+    timeout = min(300.0, max(30.0, duration * 2.0 + 15.0))
+    try:
+        result = subprocess.run(_alpha_decode_command(path), capture_output=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"valid": False, "reason": f"ошибка декодирования FFmpeg: {exc}",
+                "event_decode_errors": event_decode_errors}
+    stderr = result.stderr.decode("utf-8", "replace")[-2000:]
+    if result.returncode:
+        return {"valid": False, "reason": f"ошибка декодирования FFmpeg (код {result.returncode}): {stderr}",
+                "event_decode_errors": event_decode_errors}
+    frames, visible, transparent, partial = _alpha_frame_flags(result.stdout)
+    if partial:
+        return {"valid": False, "reason": "ошибка декодирования FFmpeg: получен неполный RGBA-кадр",
+                "decoded_frames": frames, "event_decode_errors": event_decode_errors}
+    if frames == 0:
+        return {"valid": False, "reason": f"ошибка декодирования FFmpeg: не получено ни одного кадра. {stderr}",
+                "event_decode_errors": event_decode_errors}
+    diagnostics = {"method": "full_track_downscaled", "decoded_frames": frames,
+                   "visible_frames": visible, "transparent_frames": transparent,
+                   "sample_size": [64, 114], "event_decode_errors": event_decode_errors}
+    if transparent == 0:
+        return {"valid": False, "reason": f"прозрачность отсутствует: во всех {frames} кадрах alpha >= 250",
+                **diagnostics}
+    if visible == 0:
+        return {"valid": False, "reason": f"прозрачная дорожка не содержит видимых пикселей ни в одном из {frames} кадров",
+                **diagnostics}
+    return {"valid": True, **diagnostics}
+
+
+def _decoded_alpha(path: Path, event_times: list[float] | None = None) -> bool:
+    """Confirm real decoded transparency and visible content, including sparse events."""
+    try:
+        media = _probe(path)
+        return bool(_inspect_decoded_alpha(path, media, event_times).get("valid"))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def _cleanup_project_cache_temporaries(root: Path) -> None:
@@ -193,13 +304,23 @@ class HybridRenderer:
             if suffix not in {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".png", ".jpg", ".jpeg", ".webp", ".bmp"}:
                 suffix = ".mp4"
             cached = self.cache / f"{scene['id']}-{key}{suffix}"
+            event_times = self._scene_event_times(scene, resolved_events) if scene["kind"] == "overlay" else None
             force = bool(selected and scene["id"] in selected)
-            was_cached = cached.is_file() and not force and self._valid_cached_scene(cached, scene)
-            if cached.is_file() and not was_cached and not force:
-                cached.unlink()
+            was_cached = False
+            if cached.is_file() and not force:
+                cached_validation = self._inspect_cached_scene(cached, scene, event_times)
+                was_cached = bool(cached_validation["valid"])
+                if not was_cached:
+                    failed = self._preserve_failed_scene(cached, scene, cached_validation)
+                    print(f"Кэш сцены {scene['id']} отклонён: {cached_validation['reason']}; сохранён {failed}")
             if not cached.is_file() or force:
                 tmp = cached.with_name(f".{cached.stem}.rendering{cached.suffix}")
-                tmp.unlink(missing_ok=True)
+                if tmp.is_file():
+                    stale = self._preserve_failed_scene(tmp, scene, {
+                        "valid": False, "reason_code": "orphaned_temporary", "reason":
+                        "Временный файл найден до нового запуска; он сохранён для диагностики.",
+                    })
+                    print(f"Старый временный файл сцены {scene['id']} сохранён: {stale}")
                 try:
                     if engine_name == "source":
                         source = project_file(self.root, scene["source"], label=f"сцена {scene['id']} / source")
@@ -210,13 +331,20 @@ class HybridRenderer:
                                                                   fps=self.timeline["fps"], width=self.timeline["width"],
                                                                   height=self.timeline["height"], duration_frames=scene["duration_frames"],
                                                                   performance=performance)
-                    if not tmp.is_file() or tmp.stat().st_size < 512:
-                        raise RuntimeError(f"Сцена {scene['id']} не создала пригодный результат")
-                    if not self._valid_cached_scene(tmp, scene):
-                        raise RuntimeError(f"Результат сцены {scene['id']} не совпадает с длительностью таймлайна или alpha-данные не подтверждены")
+                    if not tmp.is_file():
+                        raise RuntimeError(f"Сцена {scene['id']} не создала файл результата")
+                    validation = self._inspect_cached_scene(tmp, scene, event_times)
+                    if not validation["valid"]:
+                        failed = self._preserve_failed_scene(tmp, scene, validation)
+                        raise RuntimeError(f"Результат сцены {scene['id']} отклонён: {validation['reason']}. "
+                                           f"Результат и вывод FFprobe сохранены в {failed}")
                     tmp.replace(cached)
-                except Exception:
-                    tmp.unlink(missing_ok=True)
+                except Exception as exc:
+                    if tmp.is_file():
+                        failed = self._preserve_failed_scene(tmp, scene, {
+                            "valid": False, "reason_code": "render_error", "reason": str(exc),
+                        })
+                        print(f"Диагностический файл сцены {scene['id']} сохранён: {failed}")
                     raise
             rendered[scene["id"]] = cached
             print(f"{'Кэш' if was_cached else 'Рендер'}: {scene['id']} ({engine_name})")
@@ -333,33 +461,151 @@ class HybridRenderer:
                 "visual_findings": [],
                 "note": "FFprobe и контактный лист подтверждают технические параметры и дают кадры для осмотра; автоматическая визуальная проверка качества не выполнена."}
 
-    def _valid_cached_scene(self, path: Path, scene: dict[str, Any]) -> bool:
-        if not path.is_file() or path.stat().st_size < 512:
-            return False
+    def _scene_event_times(self, scene: dict[str, Any], resolved_events: list[dict[str, Any]]) -> list[float]:
+        """Collect event anchors and local HyperFrames clip starts as alpha-sampling hints."""
+        fps = float(self.timeline["fps"])
+        start_frame = int(scene["start_frame"])
+        end_frame = start_frame + int(scene["duration_frames"])
+        positions = [(int(event["frame"]) - start_frame) / fps for event in resolved_events
+                     if start_frame <= int(event["frame"]) < end_frame]
+        composition = scene.get("composition")
+        if isinstance(composition, str):
+            html_path = project_file(self.root, composition, label=f"сцена {scene['id']} / composition")
+            try:
+                html = html_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                html = ""
+            for tag in re.findall(r"<[^>]+>", html):
+                if "data-track-index" not in tag or "data-duration" not in tag:
+                    continue
+                match = re.search(r"\bdata-start\s*=\s*['\"]([^'\"]+)['\"]", tag, re.IGNORECASE)
+                if not match:
+                    continue
+                try:
+                    position = float(match.group(1))
+                except ValueError:
+                    continue
+                if math.isfinite(position) and 0 <= position < scene["duration_frames"] / fps:
+                    positions.append(position)
+        return sorted(set(positions))
+
+    def _preserve_failed_scene(self, path: Path, scene: dict[str, Any], inspection: dict[str, Any]) -> Path | None:
+        if not path.is_file():
+            return None
+        if "ffprobe" not in inspection:
+            _, probe_details = _probe_details(path)
+            inspection = {**inspection, "ffprobe": probe_details}
+        destination_dir = self.root / ".fabric" / "failed-scenes"
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        suffix = path.suffix or ".bin"
+        destination = destination_dir / f"{scene['id']}-{time.time_ns()}{suffix}"
+        path.replace(destination)
+        details = {
+            "scene_id": scene.get("id"),
+            "scene_engine": scene.get("engine"),
+            "scene_kind": scene.get("kind"),
+            "artifact": destination.name,
+            "original_temporary_name": path.name,
+            "reason_code": inspection.get("reason_code"),
+            "reason": inspection.get("reason"),
+            "expected": inspection.get("expected"),
+            "actual": inspection.get("actual"),
+            "alpha_validation": inspection.get("alpha"),
+            "ffprobe": inspection.get("ffprobe"),
+        }
+        report = destination.with_name(destination.name + ".diagnostic.json")
+        report.write_text(json.dumps(details, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return destination
+
+    def _inspect_cached_scene(self, path: Path, scene: dict[str, Any],
+                              event_times: list[float] | None = None) -> dict[str, Any]:
+        expected_duration = scene["duration_frames"] / self.timeline["fps"]
+        if not path.is_file():
+            return {"valid": False, "reason_code": "decode_error", "reason": f"Файл сцены не создан: {path}"}
         if _is_still(path):
-            return scene["kind"] == "video"
+            valid = scene["kind"] == "video"
+            return {"valid": valid, "reason_code": None if valid else "no_video",
+                    "reason": None if valid else "Для overlay требуется видеодорожка, получено неподвижное изображение."}
+
+        media, probe_details = _probe_details(path)
+        if media is None:
+            return {"valid": False, "reason_code": "decode_error",
+                    "reason": f"Ошибка FFprobe: {probe_details.get('error')}; {str(probe_details.get('stderr', ''))[-1200:]}",
+                    "expected": {"duration_seconds": expected_duration}, "ffprobe": probe_details}
+        streams = media.get("streams", [])
+        stream = next((item for item in streams if item.get("codec_type") == "video"), None)
+        if stream is None:
+            return {"valid": False, "reason_code": "no_video",
+                    "reason": "Видеодорожка отсутствует: FFprobe не обнаружил stream с codec_type=video.",
+                    "expected": {"duration_seconds": expected_duration},
+                    "actual": {"streams": streams}, "ffprobe": probe_details}
+        if path.stat().st_size < 512:
+            return {"valid": False, "reason_code": "decode_error",
+                    "reason": f"Результат слишком мал для видеосцены: {path.stat().st_size} байт (минимум 512).",
+                    "expected": {"minimum_size_bytes": 512}, "actual": {"size_bytes": path.stat().st_size},
+                    "ffprobe": probe_details}
+
+        raw_duration = stream.get("duration") or media.get("format", {}).get("duration")
         try:
-            media = _probe(path)
-            stream = next((item for item in media.get("streams", []) if item.get("codec_type") == "video"), None)
-            if not stream:
-                return False
-            duration = float(stream.get("duration") or media.get("format", {}).get("duration") or 0)
-            expected = scene["duration_frames"] / self.timeline["fps"]
-            frame_tolerance = max(0.5 / self.timeline["fps"], 0.005)
-            if not math.isfinite(duration) or duration + frame_tolerance < expected:
-                if not (scene.get("engine") == "source" and scene.get("hold_last_frame", False)):
-                    return False
-            if scene.get("kind") == "overlay" and duration + frame_tolerance < expected:
-                return False
-            if scene.get("engine") != "source":
-                if stream.get("width") != self.timeline["width"] or stream.get("height") != self.timeline["height"]:
-                    return False
-                scene_fps = _ratio(stream.get("avg_frame_rate") or stream.get("r_frame_rate"))
-                if scene_fps and abs(scene_fps - self.timeline["fps"]) > 0.01:
-                    return False
-            return scene["kind"] != "overlay" or _decoded_alpha(path)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            return False
+            actual_duration = float(raw_duration)
+        except (TypeError, ValueError):
+            actual_duration = math.nan
+        frame_tolerance = max(0.5 / self.timeline["fps"], 0.005)
+        duration_expected = {"seconds": expected_duration, "frames": scene["duration_frames"],
+                             "fps": self.timeline["fps"], "tolerance_seconds": frame_tolerance}
+        duration_actual = {"seconds": actual_duration if math.isfinite(actual_duration) else raw_duration}
+        if not math.isfinite(actual_duration):
+            return {"valid": False, "reason_code": "duration",
+                    "reason": f"Некорректная длительность сцены {scene['id']}: ожидалось {expected_duration:.3f} с, "
+                              f"FFprobe сообщил {raw_duration!r}.",
+                    "expected": duration_expected, "actual": duration_actual, "ffprobe": probe_details}
+        delta = actual_duration - expected_duration
+        if scene.get("engine") == "source":
+            bad_duration = (delta < -frame_tolerance and not scene.get("hold_last_frame", False)) or (
+                delta > frame_tolerance and not scene.get("trim_source", False))
+        else:
+            bad_duration = abs(delta) > frame_tolerance
+        if bad_duration:
+            return {"valid": False, "reason_code": "duration",
+                    "reason": f"Некорректная длительность сцены {scene['id']}: ожидалось {expected_duration:.3f} с "
+                              f"({scene['duration_frames']} кадров при {self.timeline['fps']} FPS, допуск "
+                              f"±{frame_tolerance:.3f} с), фактически {actual_duration:.6f} с.",
+                    "expected": duration_expected, "actual": duration_actual, "ffprobe": probe_details}
+
+        if scene.get("engine") != "source":
+            expected_size = {"width": self.timeline["width"], "height": self.timeline["height"]}
+            actual_size = {"width": stream.get("width"), "height": stream.get("height")}
+            if actual_size != expected_size:
+                return {"valid": False, "reason_code": "resolution",
+                        "reason": f"Некорректное разрешение сцены {scene['id']}: ожидалось "
+                                  f"{expected_size['width']}×{expected_size['height']}, фактически "
+                                  f"{actual_size['width']}×{actual_size['height']}.",
+                        "expected": expected_size, "actual": actual_size, "ffprobe": probe_details}
+            fps_raw = stream.get("avg_frame_rate") or stream.get("r_frame_rate")
+            actual_fps = _ratio(fps_raw)
+            if not actual_fps or abs(actual_fps - self.timeline["fps"]) > 0.01:
+                return {"valid": False, "reason_code": "fps",
+                        "reason": f"Некорректный FPS сцены {scene['id']}: ожидалось {self.timeline['fps']} FPS, "
+                                  f"фактически {actual_fps:.6f} FPS (avg/r_frame_rate={fps_raw!r}).",
+                        "expected": {"fps": self.timeline["fps"]},
+                        "actual": {"fps": actual_fps or None, "avg_or_r_frame_rate": fps_raw},
+                        "ffprobe": probe_details}
+
+        if scene["kind"] != "overlay":
+            return {"valid": True, "ffprobe": probe_details}
+        alpha = _inspect_decoded_alpha(path, media, event_times)
+        if not alpha.get("valid"):
+            detail = str(alpha.get("reason", "прозрачность не подтверждена"))
+            reason_code = "decode_error" if detail.startswith("ошибка декодирования") else "transparency"
+            return {"valid": False, "reason_code": reason_code,
+                    "reason": f"Прозрачность overlay-сцены {scene['id']}: {detail}.",
+                    "expected": {"decoded_transparency": True, "visible_pixels_in_some_frames": True},
+                    "actual": {"alpha_validation": "failed"}, "alpha": alpha, "ffprobe": probe_details}
+        return {"valid": True, "alpha": alpha, "ffprobe": probe_details}
+
+    def _valid_cached_scene(self, path: Path, scene: dict[str, Any],
+                            event_times: list[float] | None = None) -> bool:
+        return bool(self._inspect_cached_scene(path, scene, event_times).get("valid"))
 
     def _validate_source_duration(self, source: Path, scene: dict[str, Any]) -> None:
         if _is_still(source):
