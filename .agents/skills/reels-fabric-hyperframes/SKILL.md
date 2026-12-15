@@ -7,6 +7,8 @@ description: Use Reels Fabric with the official local HyperFrames CLI for motion
 
 Use the official HyperFrames CLI pinned by `config/hyperframes.dependencies.json`. Its local renderer converts editable HTML/CSS/JavaScript timelines into video and supports deterministic frame seeking. The upstream project is Apache-2.0: <https://github.com/heygen-com/hyperframes>.
 
+Run the factory with Python 3.12 from its local `.venv`. `setup.ps1` prefers an installed system Google Chrome and the render adapter passes it as `HYPERFRAMES_BROWSER_PATH`; each CLI launch gets a private temporary profile root. `fabric.py browser check` performs one headless `about:blank` launch with an isolated user-data directory and reports the actual browser stderr. It does not retry; when Chrome is blocked by Codex GPU policy, run the check/render from ordinary PowerShell.
+
 ## Select a workflow
 
 - Keep existing Reels, voiceover, subtitles, ReelKit, and brand-profile jobs on the current Remotion pipeline (`fabric.py inspect/plan/render --job …`).
@@ -30,8 +32,10 @@ Use the official HyperFrames CLI pinned by `config/hyperframes.dependencies.json
 - Cache keys recursively include local HTML/CSS/JS imports and project lock files; keep dynamically loaded assets in the scene's `assets` list.
 - In a mixed project, put shared music/voiceover in `audio_tracks`; scene audio is not mixed by the Reels Fabric hybrid assembler. Transparent overlays render to WebM with alpha; never use H.264 MP4 for alpha.
 - Scene durations and all offsets are integer frames. Audio uses a 48 kHz sample delay, optional per-track fades and voice-led music ducking. Central mastering runs once after the mix.
+- Optional `creative_preset` values are `interior_premium`, `expert_reels`, `product_advertising`, `cinematic`, and `sports_dynamic`. They record their guardrails in the render report, limit transition length, and require music ducking when voice and music tracks are both present. HTML camera motion still needs visual review.
 - Short source videos require `hold_last_frame: true`; longer sources require `trim_source: true`. A transition explicitly overlaps adjacent scenes, and the timeline duration counts the overlap once.
 - Preview with `fabric.py preview --project <folder>` or `fabric.py render --project <folder> --quick-preview`; quick preview writes to `.fabric/preview/` instead of replacing the final master. Cancel only the owner process tree with `fabric.py cancel --project <folder>`.
+- A render records its lock and phase in `.fabric/render-state.json` and keeps attempt history in `.fabric/job-state.json`. Restarting reuses valid scene caches; interrupted or failed attempts remain visible there. Failed scene and assembly artifacts, with FFprobe diagnostics where available, are stored under `.fabric/failed-scenes/` and `.fabric/failed-renders/`.
 - After rendering, inspect `.fabric/quality-report.json` and its contact sheet. FFprobe confirms technical metadata, not visual quality.
 
 ## Skills and services

@@ -22,6 +22,14 @@ def load_config() -> dict:
     return data
 
 
+def resolve_repo_path(value: str | Path, *, base: Path = ROOT) -> Path:
+    """Resolve a CLI path from the repository root unless the caller supplied an absolute path."""
+    candidate = Path(value).expanduser()
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    return candidate.resolve()
+
+
 def engine_settings(config: dict) -> dict:
     """Map only engine-consumed adapter settings to the legacy project settings."""
     return {

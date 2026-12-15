@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "presets": {
+    "interior_premium": {
+      "label": "Премиальный интерьер",
+      "description": "Спокойный показ пространства с минимальной камерой и чистой типографикой.",
+      "legacy_style": "premium",
+      "reelkit": {"style": "marker", "intensity": "minimal", "scene_tone": "calm", "profile": "expert-clip", "subtitles": "accent"},
+      "guardrails": {"max_zoom": 1.06, "camera_motion": "slow_continuous", "transition_frames_max": 10, "voice_priority": true, "spring_motion": false}
+    },
+    "expert_reels": {
+      "label": "Экспертный Reels",
+      "description": "Понятная подача с приоритетом дикторской речи и сдержанной графикой.",
+      "legacy_style": "premium",
+      "reelkit": {"style": "marker", "intensity": "minimal", "scene_tone": "calm", "profile": "expert-clip", "subtitles": "typewriter"},
+      "guardrails": {"max_zoom": 1.06, "camera_motion": "slow_continuous", "transition_frames_max": 10, "voice_priority": true, "spring_motion": false}
+    },
+    "product_advertising": {
+      "label": "Реклама продукта",
+      "description": "Акцент на свойствах продукта, доказательствах и ясном рекламном сообщении.",
+      "legacy_style": "advertising",
+      "reelkit": {"style": "Brand", "intensity": "moderate", "scene_tone": "feature", "profile": "ad", "subtitles": "accent"},
+      "guardrails": {"max_zoom": 1.08, "camera_motion": "slow_continuous", "transition_frames_max": 12, "voice_priority": true, "spring_motion": false}
+    },
+    "cinematic": {
+      "label": "Кинематографичный",
+      "description": "Плавные планы, редкие переходы и выраженный ритм без лишних графических эффектов.",
+      "legacy_style": "premium",
+      "reelkit": {"style": "marker", "intensity": "minimal", "scene_tone": "calm", "profile": "expert-clip", "subtitles": "accent"},
+      "guardrails": {"max_zoom": 1.06, "camera_motion": "slow_continuous", "transition_frames_max": 12, "voice_priority": true, "spring_motion": false}
+    },
+    "sports_dynamic": {
+      "label": "Спорт и динамика",
+      "description": "Более плотный монтаж с контролируемым движением и чистым разборчивым голосом.",
+      "legacy_style": "dynamic",
+      "reelkit": {"style": "marker", "intensity": "active", "scene_tone": "punchy", "profile": "entertaining", "subtitles": "accent"},
+      "guardrails": {"max_zoom": 1.10, "camera_motion": "continuous", "transition_frames_max": 8, "voice_priority": true, "spring_motion": false}
+    }
+  }
+}

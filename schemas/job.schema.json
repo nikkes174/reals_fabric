@@ -10,6 +10,7 @@
     "mode": {"const": "voiceover"},
     "language": {"type": "string", "minLength": 2},
     "style": {"enum": ["premium", "dynamic", "advertising"]},
+    "creative_preset": {"enum": ["interior_premium", "expert_reels", "product_advertising", "cinematic", "sports_dynamic", null]},
     "brand": {"type": ["string", "null"]},
     "input": {
       "type": "object", "additionalProperties": false,

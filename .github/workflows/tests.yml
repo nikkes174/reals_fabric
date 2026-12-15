@@ -75,8 +75,8 @@ jobs:
       - name: Run the script tests
         # One worker per CPU core; --durations lists the slowest tests for the next round of speed-ups.
         run: python -m pytest tests/scripts -q -n auto --durations=15
-      - name: Run frame-based timeline and hybrid tests
-        run: python -m pytest tests/test_hyperframes_timeline.py tests/test_references.py tests/test_timeline_events.py tests/test_brands.py -q
+      - name: Run frame-based timeline, hybrid, presets, and brand tests
+        run: python -m pytest tests/test_hyperframes_timeline.py tests/test_references.py tests/test_timeline_events.py tests/test_brands.py tests/test_presets.py -q
 
   remotion-kit:
     name: remotion kit (starter project, npm install, tsc)

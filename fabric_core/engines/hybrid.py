@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,7 @@ from ..config import ROOT, load_config
 from ..timeline.models import file_digest, load_timeline, project_file, scene_cache_key
 from ..timeline.events import resolve_timeline_events
 from ..timeline.validation import validate_timeline
+from ..presets import get_preset
 from .base import emit_output_line
 from .hyperframes import HyperFramesEngine
 from .remotion import RemotionEngine
@@ -59,6 +61,33 @@ def _probe(path: Path) -> dict[str, Any]:
         tail = str(details.get("stderr", ""))[-2000:]
         raise RuntimeError(f"ffprobe не прочитал {path}: {details.get('error', 'ошибка')} {tail}")
     return media
+
+
+def _audio_loudness(path: Path, target_lufs: float = -14.0) -> dict[str, Any]:
+    """Measure integrated loudness and true peak without changing the rendered audio."""
+    command = [_tool("ffmpeg"), "-hide_banner", "-nostats", "-i", str(path), "-map", "0:a:0",
+               "-af", "ebur128=peak=true", "-f", "null", "-"]
+    try:
+        result = subprocess.run(command, text=True, encoding="utf-8", errors="replace", capture_output=True,
+                                timeout=300)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"status": "unavailable", "error": str(exc)}
+    diagnostics = (result.stderr or "")[-12000:]
+    if result.returncode:
+        return {"status": "unavailable", "error": f"FFmpeg ebur128 завершился с кодом {result.returncode}",
+                "stderr": diagnostics}
+    integrated = re.findall(r"\bI:\s*(-?\d+(?:\.\d+)?)\s*LUFS", diagnostics)
+    peaks = re.findall(r"\bPeak:\s*(-?\d+(?:\.\d+)?)\s*dBFS", diagnostics)
+    if not integrated or not peaks:
+        if re.search(r"\bI:\s*-inf\s*LUFS", diagnostics, re.IGNORECASE):
+            return {"status": "review", "error": "Дорожка содержит тишину или уровень ниже порога измерения",
+                    "integrated_lufs": None, "true_peak_dbfs": None, "target_lufs": target_lufs}
+        return {"status": "unavailable", "error": "ebur128 не вернул итоговые LUFS и true peak",
+                "stderr": diagnostics}
+    lufs, peak = float(integrated[-1]), float(peaks[-1])
+    return {"status": "passed" if abs(lufs - target_lufs) <= 2 and peak <= -1 else "review",
+            "integrated_lufs": lufs, "target_lufs": target_lufs, "tolerance_lu": 2.0,
+            "true_peak_dbfs": peak, "true_peak_ceiling_dbfs": -1.0}
 
 
 def _ratio(value: str | None) -> float:
@@ -206,6 +235,40 @@ def _cleanup_project_cache_temporaries(root: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _atomic_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _render_owner_alive(state: dict[str, Any]) -> bool:
+    try:
+        pid = int(state["pid"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        import psutil
+        process = psutil.Process(pid)
+        expected_start = state.get("process_started_at")
+        if expected_start is not None and abs(process.create_time() - float(expected_start)) > 1.0:
+            return False
+        return process.is_running()
+    except ImportError:
+        try:
+            os.kill(pid, 0)
+            return True
+        except (OSError, SystemError):
+            return False
+    except (psutil.NoSuchProcess, psutil.ZombieProcess, ValueError, TypeError):
+        return False
+
+
 class HybridRenderer:
     """Render each timeline scene with its declared engine, then assemble locally with FFmpeg."""
 
@@ -218,6 +281,10 @@ class HybridRenderer:
         self.cache = self.root / ".fabric" / "cache" / "scenes"
         self.cache.mkdir(parents=True, exist_ok=True)
         self._expected_audio = False
+        self._render_token: str | None = None
+        self._render_state_path: Path | None = None
+        self._job_state: dict[str, Any] | None = None
+        self._completed_scenes: list[str] = []
 
     def selected_engine(self) -> str:
         names = {scene["engine"] for scene in self.timeline["scenes"] if scene["engine"] != "source"}
@@ -248,24 +315,104 @@ class HybridRenderer:
             raise ValueError("performance должен быть low, balanced, high или auto")
         state_path = self.root / ".fabric" / "render-state.json"
         state_path.parent.mkdir(parents=True, exist_ok=True)
-        if state_path.exists():
+        token = uuid.uuid4().hex
+        try:
+            import psutil
+            process_started_at = psutil.Process(os.getpid()).create_time()
+        except (ImportError, OSError):
+            process_started_at = None
+        owner = {"pid": os.getpid(), "project": str(self.root), "started_at": time.time(),
+                 "process_started_at": process_started_at, "owner_token": token, "phase": "starting",
+                 "argv": sys.argv, "cwd": str(Path.cwd().resolve()),
+                 "output_override": str(output_override.resolve()) if output_override else None}
+        for _ in range(3):
             try:
-                prior = json.loads(state_path.read_text(encoding="utf-8"))
-                os.kill(int(prior["pid"]), 0)
-            except (OSError, SystemError, ValueError, KeyError, TypeError):
+                descriptor = os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                try:
+                    prior = json.loads(state_path.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as exc:
+                    raise RuntimeError(f"Файл блокировки рендера повреждён; сохранён для проверки: {state_path}") from exc
+                if _render_owner_alive(prior):
+                    raise RuntimeError("В этом проекте уже запущен рендер; отмените его через fabric.py cancel --project")
                 state_path.unlink(missing_ok=True)
                 _cleanup_project_cache_temporaries(self.root)
+                continue
             else:
-                raise RuntimeError("В этом проекте уже запущен рендер; отмените его через fabric.py cancel --project")
-        state_path.write_text(json.dumps({"pid": os.getpid(), "project": str(self.root),
-                                          "started_at": __import__("time").time(), "argv": sys.argv,
-                                          "cwd": str(Path.cwd().resolve()),
-                                          "output_override": str(output_override.resolve()) if output_override else None},
-                                         indent=2), encoding="utf-8")
+                with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                    json.dump(owner, stream, ensure_ascii=False, indent=2)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                break
+        else:
+            raise RuntimeError("Не удалось эксклюзивно захватить блокировку рендера")
+
+        self._render_token = token
+        self._render_state_path = state_path
+        self._completed_scenes = []
+        state_history_path = self.root / ".fabric" / "job-state.json"
         try:
-            return self._render_work(selected=selected, output_override=output_override, performance=performance)
+            history = json.loads(state_history_path.read_text(encoding="utf-8")).get("attempts", [])
+        except (OSError, ValueError, AttributeError):
+            history = []
+        if not isinstance(history, list):
+            history = []
+        for prior_attempt in history:
+            if isinstance(prior_attempt, dict) and prior_attempt.get("status") == "running":
+                prior_attempt["status"] = "interrupted"
+                prior_attempt["finished_at"] = time.time()
+                prior_attempt["error"] = "Процесс завершился до записи результата; успешные кэши сцен сохраняются для продолжения."
+        attempt = {"id": token, "started_at": owner["started_at"], "status": "running",
+                   "phase": "starting", "completed_scenes": []}
+        history.append(attempt)
+        self._job_state = {"schema_version": 1, "project": str(self.root), "status": "running",
+                           "attempts": history[-20:]}
+        _atomic_json(state_history_path, self._job_state)
+        try:
+            self._record_progress("preflight")
+            result = self._render_work(selected=selected, output_override=output_override, performance=performance)
+            self._record_progress("completed", status="completed", output=str(result))
+            return result
+        except BaseException as exc:
+            self._record_progress("failed", status="failed", error=str(exc)[-4000:])
+            raise
         finally:
-            state_path.unlink(missing_ok=True)
+            try:
+                current = json.loads(state_path.read_text(encoding="utf-8"))
+                if current.get("owner_token") == token:
+                    state_path.unlink(missing_ok=True)
+            except (OSError, ValueError):
+                pass
+            self._render_token = None
+            self._render_state_path = None
+            self._job_state = None
+
+    def _record_progress(self, phase: str, *, current_scene: str | None = None,
+                         status: str | None = None, error: str | None = None, output: str | None = None) -> None:
+        now = time.time()
+        if self._render_state_path and self._render_token:
+            try:
+                owner = json.loads(self._render_state_path.read_text(encoding="utf-8"))
+                if owner.get("owner_token") == self._render_token:
+                    owner.update({"phase": phase, "current_scene": current_scene,
+                                  "completed_scenes": self._completed_scenes, "updated_at": now})
+                    _atomic_json(self._render_state_path, owner)
+            except (OSError, ValueError):
+                pass
+        if self._job_state is None or not self._job_state.get("attempts"):
+            return
+        attempt = self._job_state["attempts"][-1]
+        attempt.update({"phase": phase, "current_scene": current_scene,
+                        "completed_scenes": list(self._completed_scenes), "updated_at": now})
+        if status:
+            attempt["status"] = status
+            attempt["finished_at"] = now
+            self._job_state["status"] = status
+        if error:
+            attempt["error"] = error
+        if output:
+            attempt["output"] = output
+        _atomic_json(self.root / ".fabric" / "job-state.json", self._job_state)
 
     def _render_work(self, *, selected: list[str] | None, output_override: Path | None, performance: str) -> Path:
         resolved_events = resolve_timeline_events(self.root, self.timeline)
@@ -293,6 +440,7 @@ class HybridRenderer:
 
         rendered: dict[str, Path] = {}
         for scene in self.timeline["scenes"]:
+            self._record_progress("rendering_scene", current_scene=scene["id"])
             engine_name = scene["engine"]
             if engine_name == "source":
                 self._validate_source_duration(project_file(self.root, scene["source"], label=f"сцена {scene['id']} / source"), scene)
@@ -347,8 +495,12 @@ class HybridRenderer:
                         print(f"Диагностический файл сцены {scene['id']} сохранён: {failed}")
                     raise
             rendered[scene["id"]] = cached
+            if scene["id"] not in self._completed_scenes:
+                self._completed_scenes.append(scene["id"])
+            self._record_progress("scene_complete")
             print(f"{'Кэш' if was_cached else 'Рендер'}: {scene['id']} ({engine_name})")
 
+        self._record_progress("assembling")
         output = (output_override.resolve() if output_override else
                   (self.root / self.timeline.get("output", "output/final.mp4")).resolve())
         if not output.is_relative_to(self.root):
@@ -365,15 +517,17 @@ class HybridRenderer:
             raise ValueError("Финальное видео не может перезаписывать исходный материал")
         output.parent.mkdir(parents=True, exist_ok=True)
         temp_output = output.with_name(f".{output.stem}.rendering{output.suffix}")
-        temp_output.unlink(missing_ok=True)
+        if temp_output.is_file():
+            self._preserve_failed_render(temp_output, "Незавершённый временный MP4 найден перед новой сборкой.")
         try:
             self._assemble(rendered, temp_output, performance=performance)
             if self.timeline.get("audio_master", False):
                 self._master_audio(temp_output)
             self._verify_output(temp_output)
             temp_output.replace(output)
-        except Exception:
-            temp_output.unlink(missing_ok=True)
+        except Exception as exc:
+            if temp_output.is_file():
+                self._preserve_failed_render(temp_output, str(exc))
             raise
         assembly_dependencies = []
         for transition_index, transition in enumerate(self.timeline.get("transitions", [])):
@@ -395,7 +549,10 @@ class HybridRenderer:
                        for scene in self.timeline["scenes"]],
             "canvas": [self.timeline["width"], self.timeline["height"], self.timeline["fps"]]},
             ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        preset_id = self.timeline.get("creative_preset")
         report = {"output": str(output), "engine": self.selected_engine(), "mode": self.timeline.get("mode", "auto"),
+                  "creative_preset": preset_id,
+                  "creative_preset_guardrails": get_preset(preset_id)["guardrails"] if preset_id else None,
                   "duration_frames": self.timeline["duration_frames"], "fps": self.timeline["fps"],
                   "width": self.timeline["width"], "height": self.timeline["height"],
                   "performance": performance,
@@ -408,17 +565,37 @@ class HybridRenderer:
                              for scene in self.timeline["scenes"]]}
         report_path = self.root / ".fabric" / "render-report.json"
         report_path.parent.mkdir(parents=True, exist_ok=True)
+        self._record_progress("quality_control")
         report["quality_control"] = self._write_quality_report(output)
         quality_path = self.root / ".fabric" / "quality-report.json"
         quality_path.write_text(json.dumps(report["quality_control"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         return output
 
+    def _preserve_failed_render(self, path: Path, reason: str) -> Path:
+        destination_dir = self.root / ".fabric" / "failed-renders"
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        destination = destination_dir / f"{path.stem}-{time.time_ns()}{path.suffix or '.bin'}"
+        path.replace(destination)
+        _, probe = _probe_details(destination)
+        details = {"artifact": destination.name, "original_name": path.name,
+                   "reason": reason, "ffprobe": probe}
+        diagnostic = destination.with_name(destination.name + ".diagnostic.json")
+        diagnostic.write_text(json.dumps(details, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        return destination
+
     def _write_quality_report(self, output: Path) -> dict[str, Any]:
         media = _probe(output)
         video = next(item for item in media.get("streams", []) if item.get("codec_type") == "video")
         audio = next((item for item in media.get("streams", []) if item.get("codec_type") == "audio"), None)
         duration = float(media.get("format", {}).get("duration", 0) or 0)
+        audio_quality: dict[str, Any] | None = None
+        if audio:
+            try:
+                target_lufs = float(load_config().get("render", {}).get("target_lufs", -14))
+            except (OSError, ValueError, TypeError, AttributeError):
+                target_lufs = -14.0
+            audio_quality = _audio_loudness(output, target_lufs)
         frames_dir = self.root / ".fabric" / "qc" / "frames"
         frames_dir.mkdir(parents=True, exist_ok=True)
         sampled: list[Path] = []
@@ -456,6 +633,8 @@ class HybridRenderer:
                 "width": video.get("width"), "height": video.get("height"), "fps": _ratio(video.get("avg_frame_rate")),
                 "duration_seconds": duration, "audio_codec": audio.get("codec_name") if audio else None,
                 "audio_present": bool(audio), "expected_audio_present": not self._expected_audio or bool(audio)},
+                "audio_quality": audio_quality,
+                "audio_review_status": (audio_quality.get("status") if audio_quality else "not_applicable"),
                 "sampled_frames": [str(path) for path in sampled], "contact_sheet": contact_sheet,
                 "visual_review_status": "pending_visual_inspection",
                 "visual_findings": [],
@@ -806,7 +985,7 @@ class HybridRenderer:
                     filters.append(f"{''.join(voices)}amix=inputs={len(voices)}:duration=longest:normalize=0,"
                                    "asplit=2[voicekeep][voiceside]")
                     audio_labels = [label for label in audio_labels if label not in voices]
-                    audio_labels.append(voice_mix)
+                    audio_labels.append("[voicekeep]")
                 voice_sidechain = "[voiceside]"
                 if len(voices) == 1:
                     audio_labels = ["[voicekeep]" if label == voices[0] else label for label in audio_labels]
@@ -886,7 +1065,7 @@ def cancel_project_render(project: Path) -> None:
         lowered = [part.lower().replace("/", "\\") for part in arguments]
         if not any(Path(part).name.lower() == "fabric.py" for part in arguments) or "render" not in lowered:
             raise RuntimeError("PID не подтверждён как команда fabric.py render; процессы не остановлены")
-        started_at = float(state.get("started_at", 0) or 0)
+        started_at = float(state.get("process_started_at") or state.get("started_at", 0) or 0)
         if started_at and abs(owner.create_time() - started_at) > 15:
             raise RuntimeError("PID был переиспользован другим процессом; процессы не остановлены")
         try:
@@ -917,6 +1096,17 @@ def cancel_project_render(project: Path) -> None:
     except psutil.NoSuchProcess:
         raise RuntimeError("Записанный процесс уже завершился; процессы не остановлены")
 
+    job_state_path = root / ".fabric" / "job-state.json"
+    try:
+        job_state = json.loads(job_state_path.read_text(encoding="utf-8"))
+        attempt = job_state.get("attempts", [])[-1]
+        attempt.update({"status": "cancelled", "phase": "cancelled", "finished_at": time.time(),
+                        "completed_scenes": state.get("completed_scenes", []),
+                        "error": "Рендер остановлен пользователем.", "updated_at": time.time()})
+        job_state["status"] = "cancelled"
+        _atomic_json(job_state_path, job_state)
+    except (OSError, ValueError, AttributeError, IndexError, TypeError):
+        pass
     _cleanup_project_cache_temporaries(root)
     timeline_data = json.loads((root / "fabric.timeline.json").read_text(encoding="utf-8-sig"))
     output_value = state.get("output_override") or str(root / timeline_data.get("output", "output/final.mp4"))

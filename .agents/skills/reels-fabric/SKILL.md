@@ -14,6 +14,8 @@ Read the original workflow and relevant references before editing. The original 
 
 Do not require Claude Code or any Anthropic API. Use Codex file reading, PowerShell, image inspection, code editing and ordinary conversation. Run commands from the repository root with `.venv/Scripts/python.exe fabric.py ...`; never rely on a globally installed Python. Engine paths are resolved from this skill/repository, not the current shell directory.
 
+The supported factory runtime is Python 3.12.x. `setup.ps1` selects only Python 3.12, and a direct `fabric.py` launch through another Python re-executes through the local `.venv` when available. Relative CLI paths resolve from the repository root. Use `fabric.py doctor --deep` or `fabric.py browser check` for one isolated system Chrome launch; these commands report browser errors and do not retry automatically. If Chrome fails under Codex GPU restrictions, run the same command from ordinary PowerShell.
+
 Use local `faster-whisper` by default. Do not download footage or send client media to an external service without explicit permission. Do not use paid APIs without explicit permission. A local, CPU-only workflow is supported; CUDA is optional.
 
 ## Voice-over production workflow

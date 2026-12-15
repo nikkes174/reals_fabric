@@ -4,6 +4,8 @@
 
 This repository also includes the local Reels Fabric Python factory (`fabric.py`). It preserves the existing Remotion workflow and adds the official [HyperFrames](https://github.com/heygen-com/hyperframes) CLI for HTML motion graphics and mixed-engine timelines, plus nine upstream Agent Skills pinned to HyperFrames `v0.10.43`. The local factory does not require Claude Code, Anthropic, HeyGen Cloud, or paid APIs. See the Russian [HyperFrames integration guide](docs/hyperframes.md) and [`README.ru.md`](README.ru.md).
 
+The Reels Fabric wrapper runs on Python 3.12 in its local `.venv`; the older standalone IT Reelsmaker scripts retain their separate compatibility range. `setup.ps1` uses an installed system Chrome for HyperFrames when available. Run `fabric.py browser check` for one isolated headless browser launch; if a sandbox blocks Chrome's GPU process, perform the render from ordinary PowerShell.
+
 Frame-based projects use sample-accurate 48 kHz audio delays, explicit scene trimming/holds, and declared FFmpeg transition overlaps. Scene caches hash local HTML/CSS/JS dependencies and reject invalid media. Reference analysis writes a local package and an optional ZIP; audio is excluded from ZIPs unless `--include-audio` is passed. Timeline renders produce a technical quality report and contact sheet for visual review. Quick previews and project-scoped cancellation are separate from legacy voiceover jobs.
 
 English · [中文](README.zh-CN.md) · [Русский](plugins/it-reelsmaker/README.ru.md)

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +80,74 @@ class HyperFramesEngine:
         )
         return any(base.is_dir() and any(path.is_file() for path in base.rglob(executable)) for base in roots)
 
+    def _configured_browser(self) -> Path | None:
+        runtime = self.config.get("runtime", {})
+        configured = runtime.get("chrome_path") if isinstance(runtime, dict) else None
+        configured = configured or os.environ.get("HYPERFRAMES_BROWSER_PATH")
+        if configured:
+            browser = Path(configured).expanduser()
+            if not browser.is_file():
+                raise EngineUnavailable(f"HYPERFRAMES_BROWSER_PATH указывает на отсутствующий файл: {browser}")
+            return browser.resolve()
+        return self._system_browser()
+
+    def probe_browser(self, timeout: int = 20) -> dict[str, Any]:
+        """Launch the selected browser once with an isolated profile and report a real DOM response."""
+        try:
+            browser = self._configured_browser()
+        except EngineUnavailable as exc:
+            return {"available": False, "error": str(exc)}
+        if browser is None:
+            return {"available": False, "error": "Не найден системный Chrome/Edge; используйте fabric.py browser ensure"}
+        profile = Path(tempfile.mkdtemp(prefix="reals-fabric-browser-probe-"))
+        process: subprocess.Popen[str] | None = None
+        try:
+            command = [str(browser), "--headless=new", "--disable-gpu", "--no-first-run",
+                       "--no-default-browser-check", "--disable-extensions", "--disable-background-networking",
+                       f"--user-data-dir={profile / 'profile'}", "--dump-dom", "about:blank"]
+            process_options: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
+                                                else {"start_new_session": True})
+            process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                       encoding="utf-8", errors="replace", **process_options)
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                self._stop_owned_process_tree(process)
+                return {"available": False, "browser": str(browser), "error": f"таймаут запуска браузера ({timeout} с)",
+                        "stderr": str(exc.stderr or "")[-2000:]}
+            if process.returncode:
+                return {"available": False, "browser": str(browser), "returncode": process.returncode,
+                        "stderr": stderr[-2000:]}
+            if "<html" not in stdout.lower():
+                return {"available": False, "browser": str(browser), "error": "браузер не вернул HTML для about:blank",
+                        "stdout": stdout[-2000:], "stderr": stderr[-2000:]}
+            return {"available": True, "browser": str(browser), "probe": "isolated_headless_about_blank"}
+        except OSError as exc:
+            return {"available": False, "browser": str(browser), "error": str(exc)}
+        finally:
+            shutil.rmtree(profile, ignore_errors=True)
+
+    @staticmethod
+    def _stop_owned_process_tree(process: subprocess.Popen[str]) -> None:
+        """Stop only this HyperFrames child and the descendants it started."""
+        if process.poll() is not None:
+            return
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill.exe", "/PID", str(process.pid), "/T", "/F"],
+                               capture_output=True, text=True, timeout=15)
+            else:
+                os.killpg(process.pid, signal.SIGTERM)
+            process.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+
     def status(self) -> EngineStatus:
         entry = self.cli_entry()
         version = self._node_version()
@@ -93,7 +163,19 @@ class HyperFramesEngine:
         if not version or version < MIN_NODE:
             found = ".".join(map(str, version)) if version else "не найден"
             return EngineStatus(self.name, False, detail=f"для HyperFrames нужен Node.js 22.19+ (сейчас {found})")
-        return EngineStatus(self.name, True, HYPERFRAMES_VERSION, f"Node.js {'.'.join(map(str, version))}")
+        try:
+            browser = self._configured_browser()
+        except EngineUnavailable as exc:
+            return EngineStatus(self.name, False, HYPERFRAMES_VERSION, str(exc))
+        if browser:
+            browser_detail = f"Chrome/Edge {browser}"
+        elif self._managed_browser_installed():
+            browser_detail = "управляемый Chromium установлен"
+        else:
+            return EngineStatus(self.name, False, HYPERFRAMES_VERSION,
+                                "не найден Chrome/Edge и управляемый Chromium; запустите fabric.py browser ensure")
+        return EngineStatus(self.name, True, HYPERFRAMES_VERSION,
+                            f"Node.js {'.'.join(map(str, version))}; {browser_detail}")
 
     def command(self, *args: str) -> list[str]:
         entry = self.cli_entry()
@@ -105,6 +187,7 @@ class HyperFramesEngine:
     def _run(self, args: list[str], cwd: Path, *, timeout: int | None = None,
              allow_failure: bool = False, stream: bool = False) -> subprocess.CompletedProcess[str]:
         process: subprocess.Popen[str] | None = None
+        private_temp: Path | None = None
         try:
             environment = os.environ.copy()
             environment["HYPERFRAMES_NO_TELEMETRY"] = "1"
@@ -118,12 +201,14 @@ class HyperFramesEngine:
             environment["HYPERFRAMES_CACHE_DIR"] = str(cache_dir)
             environment["HYPERFRAMES_CONFIG_DIR"] = str(config_dir)
             environment["PUPPETEER_CACHE_DIR"] = str(cache_dir / "puppeteer")
-            # HyperFrames can render with a regular installed Chrome when its optimized
-            # chrome-headless-shell is unavailable. Keep this per-process and let an
-            # explicit user override take precedence.
-            if ("HYPERFRAMES_BROWSER_PATH" not in environment and args[2:4] != ["browser", "ensure"]
-                    and not self._managed_browser_installed()):
-                browser = self._system_browser()
+            # Give this render a private Chromium profile/temp root. HyperFrames creates
+            # worker profiles below TMP; keeping that root unique prevents collisions.
+            private_temp = Path(tempfile.mkdtemp(prefix="reals-fabric-hyperframes-"))
+            environment["TEMP"] = str(private_temp)
+            environment["TMP"] = str(private_temp)
+            environment["TMPDIR"] = str(private_temp)
+            if args[2:4] != ["browser", "ensure"]:
+                browser = self._configured_browser()
                 if browser:
                     environment["HYPERFRAMES_BROWSER_PATH"] = str(browser)
             ffmpeg_bin = self.root / "runtime" / "tools" / "ffmpeg" / "bin"
@@ -135,8 +220,14 @@ class HyperFramesEngine:
                 environment["HYPERFRAMES_FFPROBE_PATH"] = str(ffprobe)
                 environment["FFMPEG_BINARY"] = str(ffmpeg)
                 environment["FFPROBE_BINARY"] = str(ffprobe)
+            process_options: dict[str, Any] = {}
+            if os.name == "nt":
+                process_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                process_options["start_new_session"] = True
             process = subprocess.Popen(args, cwd=cwd, env=environment, text=True, encoding="utf-8", errors="replace",
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT if stream else subprocess.PIPE)
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT if stream else subprocess.PIPE,
+                                       **process_options)
             self._active = process
             if stream:
                 output_lines: list[str] = []
@@ -150,31 +241,21 @@ class HyperFramesEngine:
                 stdout, stderr = process.communicate(timeout=timeout)
             result = subprocess.CompletedProcess(args, process.returncode, stdout, stderr)
         except KeyboardInterrupt:
-            if process and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+            if process:
+                self._stop_owned_process_tree(process)
             raise
         except (OSError, subprocess.SubprocessError) as exc:
-            if process and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+            if process:
+                self._stop_owned_process_tree(process)
             raise RuntimeError(f"HyperFrames не выполнил команду: {exc}") from exc
         except BaseException:
-            if process and process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+            if process:
+                self._stop_owned_process_tree(process)
             raise
         finally:
             self._active = None
+            if private_temp:
+                shutil.rmtree(private_temp, ignore_errors=True)
         if result.returncode:
             details = (result.stderr or result.stdout)[-4000:]
             self._last_errors = [details]

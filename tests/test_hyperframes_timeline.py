@@ -3,18 +3,21 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
 import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
+import wave
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 from fabric_core.timeline.models import scene_cache_key
 from fabric_core.timeline.validation import validate_timeline
-from fabric_core.engines.hybrid import HybridRenderer, _decoded_alpha
+from fabric_core.config import resolve_repo_path
+from fabric_core.engines.hybrid import HybridRenderer, _audio_loudness, _decoded_alpha, _probe, _tool
 from fabric_core.engines.hyperframes import HyperFramesEngine
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,6 +60,37 @@ class TimelineValidationTests(unittest.TestCase):
                                "composition": "scene.html", "start_frame": 120, "duration_frames": 30})
         validated = validate_timeline(self.project, data)
         self.assertEqual(validated["scenes"][-1]["kind"], "overlay")
+
+    def test_timeline_accepts_declared_creative_preset_and_rejects_unknown(self) -> None:
+        data = self.timeline()
+        data["creative_preset"] = "interior_premium"
+        self.assertEqual(validate_timeline(self.project, data)["creative_preset"], "interior_premium")
+        data["creative_preset"] = "unreviewed_style"
+        with self.assertRaisesRegex(ValueError, "Неизвестный пресет"):
+            validate_timeline(self.project, data)
+
+    def test_preset_enforces_transition_and_voice_priority_guardrails(self) -> None:
+        data = self.timeline()
+        data["creative_preset"] = "interior_premium"
+        data["scenes"][1]["start_frame"] = 80
+        data["transitions"] = [{"from_scene": "intro", "to_scene": "main", "type": "fade",
+                                "duration_frames": 10}]
+        data["duration_frames"] = 290
+        self.assertEqual(validate_timeline(self.project, data)["duration_frames"], 290)
+
+        data["scenes"][1]["start_frame"] = 79
+        data["transitions"][0]["duration_frames"] = 11
+        data["duration_frames"] = 289
+        with self.assertRaisesRegex(ValueError, "лимит профиля interior_premium"):
+            validate_timeline(self.project, data)
+
+        audio_data = self.timeline()
+        audio_data["creative_preset"] = "expert_reels"
+        audio_data["audio_tracks"] = [{"source": "audio.wav", "role": "voice"},
+                                      {"source": "audio.wav", "role": "music"}]
+        audio_data["audio_ducking"] = {"enabled": False}
+        with self.assertRaisesRegex(ValueError, "требует audio_ducking"):
+            validate_timeline(self.project, audio_data)
 
     def test_rejects_gaps_and_overlaps_in_full_screen_track(self) -> None:
         data = self.timeline()
@@ -101,6 +135,32 @@ class TimelineValidationTests(unittest.TestCase):
         self.assertFalse(state.exists())
         self.assertFalse(temporary.exists())
 
+    def test_render_state_records_failure_then_resume_attempt(self) -> None:
+        (self.project / "fabric.timeline.json").write_text(json.dumps(self.timeline()), encoding="utf-8")
+        renderer = HybridRenderer(self.project)
+        output = self.project / "output" / "final.mp4"
+        with patch.object(renderer, "_render_work", side_effect=[RuntimeError("simulated scene failure"), output]):
+            with self.assertRaisesRegex(RuntimeError, "simulated scene failure"):
+                renderer.render()
+            renderer.render()
+
+        state = json.loads((self.project / ".fabric" / "job-state.json").read_text(encoding="utf-8"))
+        self.assertEqual([attempt["status"] for attempt in state["attempts"]], ["failed", "completed"])
+        self.assertEqual(state["attempts"][0]["error"], "simulated scene failure")
+        self.assertFalse((self.project / ".fabric" / "render-state.json").exists())
+
+    def test_live_render_owner_lock_is_not_stolen(self) -> None:
+        import psutil
+
+        (self.project / "fabric.timeline.json").write_text(json.dumps(self.timeline()), encoding="utf-8")
+        renderer = HybridRenderer(self.project)
+        state_path = self.project / ".fabric" / "render-state.json"
+        state_path.write_text(json.dumps({"pid": os.getpid(), "process_started_at": psutil.Process().create_time(),
+                                          "project": str(self.project.resolve())}), encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "уже запущен рендер"):
+            renderer.render()
+        self.assertTrue(state_path.is_file())
+
     def test_audio_master_must_be_boolean(self) -> None:
         data = self.timeline()
         data["audio_master"] = "yes"
@@ -114,6 +174,57 @@ class TimelineValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "role voice и role music"):
             validate_timeline(self.project, data)
 
+    def test_multi_voice_ducking_assembles_with_music(self) -> None:
+        try:
+            _tool("ffmpeg")
+            _tool("ffprobe")
+        except RuntimeError as exc:
+            self.skipTest(str(exc))
+
+        from PIL import Image
+
+        Image.new("RGB", (64, 64), (48, 58, 68)).save(self.project / "base.png")
+        sample_rate = 48_000
+        samples = sample_rate
+        for name, frequency in (("voice-a.wav", 220), ("voice-b.wav", 330), ("music.wav", 110)):
+            with wave.open(str(self.project / name), "wb") as audio_file:
+                audio_file.setnchannels(1)
+                audio_file.setsampwidth(2)
+                audio_file.setframerate(sample_rate)
+                payload = bytearray()
+                for index in range(samples):
+                    sample = int(5000 * math.sin(2 * math.pi * frequency * index / sample_rate))
+                    payload.extend(struct.pack("<h", sample))
+                audio_file.writeframes(payload)
+
+        manifest = {
+            "schema_version": 1,
+            "engine": "auto",
+            "width": 64,
+            "height": 64,
+            "fps": 30,
+            "scenes": [{"id": "base", "engine": "source", "source": "base.png", "duration_frames": 30}],
+            "audio_tracks": [
+                {"source": "voice-a.wav", "role": "voice"},
+                {"source": "voice-b.wav", "role": "voice"},
+                {"source": "music.wav", "role": "music"},
+            ],
+            "audio_ducking": {"enabled": True},
+        }
+        (self.project / "fabric.timeline.json").write_text(json.dumps(manifest), encoding="utf-8")
+        renderer = HybridRenderer(self.project)
+        output = self.project / "output" / "mix.mp4"
+        output.parent.mkdir(parents=True)
+
+        renderer._assemble({"base": self.project / "base.png"}, output)
+
+        streams = _probe(output)["streams"]
+        self.assertTrue(any(stream.get("codec_type") == "audio" for stream in streams))
+        quality = _audio_loudness(output)
+        self.assertIn(quality["status"], {"passed", "review"})
+        self.assertIsInstance(quality["integrated_lufs"], float)
+        self.assertIsInstance(quality["true_peak_dbfs"], float)
+
     def test_managed_hyperframes_browser_is_detected(self) -> None:
         engine = HyperFramesEngine({})
         engine.install_dir = self.project / "runtime"
@@ -122,6 +233,27 @@ class TimelineValidationTests(unittest.TestCase):
         browser.parent.mkdir(parents=True)
         browser.write_bytes(b"test")
         self.assertTrue(engine._managed_browser_installed())
+
+    def test_relative_cli_paths_resolve_from_repository_root(self) -> None:
+        expected = (ROOT / "workspace" / "jobs" / "sample").resolve()
+        self.assertEqual(resolve_repo_path("workspace/jobs/sample"), expected)
+        self.assertEqual(resolve_repo_path(str(expected)), expected)
+
+    def test_system_browser_probe_uses_an_isolated_profile(self) -> None:
+        browser = self.project / ("chrome.exe" if sys.platform == "win32" else "chrome")
+        browser.write_bytes(b"test")
+        engine = HyperFramesEngine({})
+        fake_process = Mock()
+        fake_process.communicate.return_value = ("<html><body></body></html>", "")
+        fake_process.returncode = 0
+        with patch.object(engine, "_configured_browser", return_value=browser), \
+                patch("fabric_core.engines.hyperframes.subprocess.Popen", return_value=fake_process) as launch:
+            result = engine.probe_browser()
+        self.assertTrue(result["available"])
+        command = launch.call_args.args[0]
+        self.assertIn("--headless=new", command)
+        profile = next(value for value in command if value.startswith("--user-data-dir="))
+        self.assertTrue(profile.endswith("\\profile") or profile.endswith("/profile"))
 
     def test_cache_invalidation_is_per_scene(self) -> None:
         data = validate_timeline(self.project, self.timeline())
@@ -204,7 +336,8 @@ class TimelineValidationTests(unittest.TestCase):
     def test_legacy_job_cli_and_new_cli_parse(self) -> None:
         for command in ([sys.executable, str(ROOT / "fabric.py"), "--help"],
                         [sys.executable, str(ROOT / "fabric.py"), "render", "--help"],
-                        [sys.executable, str(ROOT / "fabric.py"), "engines"]):
+                        [sys.executable, str(ROOT / "fabric.py"), "engines"],
+                        [sys.executable, str(ROOT / "fabric.py"), "presets", "list"]):
             result = subprocess.run(command, cwd=ROOT, text=True, capture_output=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 

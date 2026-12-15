@@ -8,11 +8,23 @@ import sys
 import os
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parent
+_LOCAL_PYTHON = (_REPO_ROOT / ".venv" / "Scripts" / "python.exe" if os.name == "nt"
+                 else _REPO_ROOT / ".venv" / "bin" / "python")
+if _LOCAL_PYTHON.is_file():
+    local_python_path = os.path.normcase(os.path.abspath(_LOCAL_PYTHON))
+    active_python_path = os.path.normcase(os.path.abspath(sys.executable))
+    if local_python_path != active_python_path:
+        os.execv(str(_LOCAL_PYTHON), [str(_LOCAL_PYTHON), str(Path(__file__).resolve()), *sys.argv[1:]])
+elif sys.version_info[:2] != (3, 12):
+    raise SystemExit("Reels Fabric требует Python 3.12. Запустите setup.ps1, чтобы создать .venv, затем повторите команду.")
+
 from fabric_core import engine
-from fabric_core.config import ROOT, load_config
+from fabric_core.config import load_config, resolve_repo_path
 from fabric_core.engines.hybrid import cancel_project_render
 from fabric_core.brands import add_published_topic, build_style_profile, list_published_topics
-from fabric_core.jobs import job_dir, read_job
+from fabric_core.jobs import atomic_json, job_dir, read_job, validate_job
+from fabric_core.presets import get_preset, load_presets
 from fabric_core.preview.manager import preview_project
 from fabric_core.workflows import create_motion_project, create_website_capture, print_effects, print_engines, print_skills, run_project, run_reference
 
@@ -20,7 +32,8 @@ from fabric_core.workflows import create_motion_project, create_website_capture,
 def main() -> int:
     parser = argparse.ArgumentParser(description="Локальная фабрика видео Reels Fabric")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("doctor")
+    doctor_parser = sub.add_parser("doctor")
+    doctor_parser.add_argument("--deep", action="store_true", help="один раз запустить локальный браузер в изолированном профиле")
     sub.add_parser("engines", help="доступность движков рендеринга")
     effects = sub.add_parser("effects", help="официальный каталог эффектов HyperFrames")
     effects.add_argument("--engine", choices=("hyperframes", "remotion", "all"), default="hyperframes")
@@ -64,6 +77,15 @@ def main() -> int:
     browser = sub.add_parser("browser", help="управление локальным браузером HyperFrames")
     browser_sub = browser.add_subparsers(dest="browser_action", required=True)
     browser_sub.add_parser("ensure", help="установить закреплённый Chromium в runtime cache")
+    browser_sub.add_parser("check", help="проверить фактический запуск системного Chrome с отдельным профилем")
+    presets = sub.add_parser("presets", help="профессиональные профили монтажа")
+    preset_sub = presets.add_subparsers(dest="preset_action", required=True)
+    preset_sub.add_parser("list", help="показать доступные профили")
+    preset_show = preset_sub.add_parser("show", help="показать правила профиля")
+    preset_show.add_argument("preset_id", choices=tuple(load_presets()))
+    preset_apply = preset_sub.add_parser("apply", help="назначить профиль существующей задаче")
+    preset_apply.add_argument("preset_id", choices=tuple(load_presets()))
+    preset_apply.add_argument("--job", required=True)
     create = sub.add_parser("create-job"); create.add_argument("--id", required=True)
     for command in ("inspect", "plan", "status"):
         p = sub.add_parser(command); p.add_argument("--job", required=True)
@@ -83,9 +105,15 @@ def main() -> int:
         if args.command == "doctor":
             result = engine.doctor()
             print_engines(diagnostics=True)
+            if args.deep:
+                from fabric_core.engines import engines
+                browser = engines()["hyperframes"].probe_browser()
+                print(json.dumps({"system_browser": browser}, ensure_ascii=False, indent=2))
+                if not browser.get("available"):
+                    result = max(result, 1)
             return result
         if args.command == "engines": print_engines()
-        elif args.command == "effects": print_effects(args.engine, args.query, args.category, args.item_type, args.install_id, Path(args.project) if args.project else None)
+        elif args.command == "effects": print_effects(args.engine, args.query, args.category, args.item_type, args.install_id, resolve_repo_path(args.project) if args.project else None)
         elif args.command == "skills": print_skills(args.check_upstream)
         elif args.command == "motion":
             path = create_motion_project(args.id, args.resolution)
@@ -93,13 +121,13 @@ def main() -> int:
         elif args.command == "reference":
             if args.include_audio and not args.export:
                 raise ValueError("--include-audio допустим только вместе с --export")
-            path = run_reference(Path(args.video), export=args.export, include_audio=args.include_audio)
+            path = run_reference(resolve_repo_path(args.video), export=args.export, include_audio=args.include_audio)
             print(f"Измерения референса сохранены: {path}")
             if args.export:
                 report = json.loads(path.read_text(encoding="utf-8"))
                 print(f"ZIP-пакет: {report.get('export_zip')}")
         elif args.command == "style-profile":
-            profile = build_style_profile(args.brand, [Path(item) for item in args.reference])
+            profile = build_style_profile(args.brand, [resolve_repo_path(item) for item in args.reference])
             print(json.dumps(profile, ensure_ascii=False, indent=2))
         elif args.command == "topic":
             if args.topic_action == "add":
@@ -111,15 +139,37 @@ def main() -> int:
             else:
                 print(json.dumps(list_published_topics(args.brand), ensure_ascii=False, indent=2))
         elif args.command == "website":
-            result = create_website_capture(args.url, Path(args.project))
+            result = create_website_capture(args.url, resolve_repo_path(args.project))
             print(result)
         elif args.command == "preview":
-            path = preview_project(Path(args.project), args.engine, performance=args.performance)
+            path = preview_project(resolve_repo_path(args.project), args.engine, performance=args.performance)
             if path: print(f"Собранный предпросмотр: {path}")
         elif args.command == "browser":
             from fabric_core.engines import engines
-            result = engines()["hyperframes"].ensure_browser()
-            if result: print(result)
+            if args.browser_action == "check":
+                result = engines()["hyperframes"].probe_browser()
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+                if not result.get("available"):
+                    return 1
+            else:
+                result = engines()["hyperframes"].ensure_browser()
+                if result: print(result)
+        elif args.command == "presets":
+            catalog = load_presets()
+            if args.preset_action == "list":
+                print(json.dumps({key: {"label": item["label"], "description": item["description"]}
+                                  for key, item in catalog.items()}, ensure_ascii=False, indent=2))
+            elif args.preset_action == "show":
+                print(json.dumps(get_preset(args.preset_id), ensure_ascii=False, indent=2))
+            else:
+                path = job_dir(args.job)
+                job = read_job(path)
+                preset = get_preset(args.preset_id)
+                job["creative_preset"] = args.preset_id
+                job["style"] = preset["legacy_style"]
+                validate_job(job, path)
+                atomic_json(path / "job.json", job)
+                print(f"Пресет {args.preset_id} назначен задаче {args.job}; монтажный план создаётся командой fabric.py plan --job {args.job}.")
         if args.command == "create-job":
             path = job_dir(args.id, create=True)
             print(f"Создана задача: {path}\nЗаполните input/ и отредактируйте job.json.")
@@ -127,7 +177,7 @@ def main() -> int:
         elif args.command == "plan": engine.plan(args.job)
         elif args.command == "render":
             if args.project:
-                project = Path(args.project).expanduser().resolve()
+                project = resolve_repo_path(args.project)
                 preview_output = project / ".fabric" / "preview" / "quick-preview.mp4" if args.quick_preview else None
                 profile = "low" if args.quick_preview else args.performance
                 path = run_project(project, args.engine, args.scene, output_override=preview_output, performance=profile)
@@ -151,8 +201,9 @@ def main() -> int:
             path = job_dir(args.job); print((path / "status.json").read_text(encoding="utf-8"))
         elif args.command == "cancel":
             if args.project:
-                cancel_project_render(Path(args.project))
-                print(f"Рендер проекта остановлен: {Path(args.project).resolve()}")
+                project = resolve_repo_path(args.project)
+                cancel_project_render(project)
+                print(f"Рендер проекта остановлен: {project}")
             else:
                 engine.cancel(args.job)
         return 0

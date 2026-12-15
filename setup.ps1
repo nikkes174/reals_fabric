@@ -35,11 +35,10 @@ function Check-Version([string]$Path, [string[]]$CommandArgs, [version]$Minimum,
 
 function Get-PythonSelection {
     $launcher = Get-Command "py.exe" -ErrorAction SilentlyContinue
-    if (-not $launcher) { throw "Не найден py.exe. Установите Python Launcher for Windows; глобальный PATH менять не нужно." }
-    foreach ($minor in @("3.12", "3.11", "3.10")) {
-        $probe = Invoke-Native $launcher.Source @("-" + $minor, "-c", "import sys; print(sys.version.split()[0]); print(sys.executable)")
-        if ($probe.ExitCode -eq 0 -and $probe.Output.Count -ge 2) {
-            return @{ Path = $launcher.Source; Selector = "-" + $minor; Executable = $probe.Output[-1] }
+    if ($launcher) {
+        $probe = Invoke-Native $launcher.Source @("-3.12", "-c", "import sys; print(sys.version.split()[0]); print(sys.executable)")
+        if ($probe.ExitCode -eq 0 -and $probe.Output.Count -ge 2 -and [version]$probe.Output[0] -ge [version]"3.12" -and [version]$probe.Output[0] -lt [version]"3.13") {
+            return @{ Path = $launcher.Source; Selector = "-3.12"; Executable = $probe.Output[-1] }
         }
     }
 
@@ -50,22 +49,19 @@ function Get-PythonSelection {
         (Join-Path $env:ProgramFiles "Python"),
         (Join-Path $env:ProgramFiles "Python Software Foundation")
     ) | Where-Object { $_ }
-    foreach ($minor in @("3.12", "3.11", "3.10")) {
-        $names = @("Python$($minor.Replace('.', ''))", "Python $minor")
-        foreach ($root in $roots) {
-            foreach ($name in $names) {
-                $candidate = Join-Path (Join-Path $root $name) "python.exe"
-                if (Test-Path -LiteralPath $candidate) {
-                    $probe = Invoke-Native $candidate @("-c", "import sys; print(sys.version.split()[0])")
-                    if ($probe.ExitCode -eq 0 -and $probe.Output.Count -gt 0 -and [version]$probe.Output[0] -ge [version]"3.10") {
-                        Write-Warning "py.exe не обнаружил зарегистрированные установки; использую найденный Python ${minor}: $candidate"
-                        return @{ Path = $candidate; Selector = $null; Executable = $candidate }
-                    }
+    foreach ($root in $roots) {
+        foreach ($name in @("Python312", "Python 3.12")) {
+            $candidate = Join-Path (Join-Path $root $name) "python.exe"
+            if (Test-Path -LiteralPath $candidate) {
+                $probe = Invoke-Native $candidate @("-c", "import sys; print(sys.version.split()[0])")
+                if ($probe.ExitCode -eq 0 -and $probe.Output.Count -gt 0 -and [version]$probe.Output[0] -ge [version]"3.12" -and [version]$probe.Output[0] -lt [version]"3.13") {
+                    Write-Warning "py.exe не обнаружил Python 3.12; использую найденную установку: $candidate"
+                    return @{ Path = $candidate; Selector = $null; Executable = $candidate }
                 }
             }
         }
     }
-    throw "Не найдена поддерживаемая установка Python. Проверены py -3.12, py -3.11, py -3.10 и стандартные versioned install paths."
+    throw "Найден только Python 3.12 поддерживается Reels Fabric. Проверены py -3.12 и стандартные versioned install paths."
 }
 
 function Invoke-Python([string[]]$PythonCommand, [string[]]$CommandArgs) {
@@ -84,6 +80,15 @@ function Assert-NativeSuccess($Result, [string]$Label) {
 
 $nodeCmd = Require-Command "node.exe"
 $npmCmd = Require-Command "npm.cmd"
+$chromeCandidates = @(
+    (Join-Path $env:ProgramFiles "Google\Chrome\Application\chrome.exe"),
+    (Join-Path ${env:ProgramFiles(x86)} "Google\Chrome\Application\chrome.exe"),
+    (Join-Path $env:LOCALAPPDATA "Google\Chrome\Application\chrome.exe")
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+if ($chromeCandidates.Count -gt 0) {
+    $env:HYPERFRAMES_BROWSER_PATH = $chromeCandidates[0]
+    Write-Host "OK: HyperFrames будет использовать системный Google Chrome: $env:HYPERFRAMES_BROWSER_PATH"
+}
 $toolsDir = Join-Path $PSScriptRoot "runtime\tools"
 $ffmpegDir = Join-Path $toolsDir "ffmpeg\bin"
 $ffmpegExe = Join-Path $ffmpegDir "ffmpeg.exe"
@@ -190,11 +195,15 @@ if ($hyperframesNodeVersion -lt $hyperframesMinimumNode) {
         }
         Write-Host "OK: GSAP $($hyperframesManifest.gsap_version) скопирован локально вместе с лицензией во все HyperFrames demos."
         $hfCli = Join-Path $hyperframesDir "node_modules\hyperframes\bin\hyperframes.mjs"
-        $browserResult = Invoke-Native $nodeCmd @($hfCli, "browser", "ensure")
-        if ($browserResult.ExitCode -eq 0) {
-            $browserResult.Output | ForEach-Object { Write-Host $_ }
+        if ($env:HYPERFRAMES_BROWSER_PATH) {
+            Write-Host "OK: загрузка отдельного Chromium пропущена; при render используется системный Chrome."
         } else {
-            Write-Warning "Не удалось установить HyperFrames Chromium сейчас. Повторите после подключения сети: python fabric.py browser ensure. $($browserResult.Output -join ' ')"
+            $browserResult = Invoke-Native $nodeCmd @($hfCli, "browser", "ensure")
+            if ($browserResult.ExitCode -eq 0) {
+                $browserResult.Output | ForEach-Object { Write-Host $_ }
+            } else {
+                Write-Warning "Не удалось установить HyperFrames Chromium сейчас. Повторите после подключения сети: python fabric.py browser ensure. $($browserResult.Output -join ' ')"
+            }
         }
         Write-Host "HyperFrames cache: $($env:PUPPETEER_CACHE_DIR)"
     } catch {
@@ -233,8 +242,8 @@ if (Test-Path -LiteralPath $venvPython) {
     Assert-NativeSuccess $existingVersion "Проверка существующей .venv"
     if (-not $existingVersion.Output.Count) { throw "Не удалось определить версию Python в существующей .venv." }
     $oldVersion = [version]$existingVersion.Output[0]
-    if ($oldVersion -lt [version]"3.10") {
-        throw "Существующая .venv использует Python $oldVersion. Пересоздайте её вручную: удалите .venv и повторно запустите setup.ps1. Данные workspace не затрагиваются."
+    if ($oldVersion -lt [version]"3.12" -or $oldVersion -ge [version]"3.13") {
+        throw "Существующая .venv использует Python $oldVersion, требуется 3.12.x. Пересоздайте .venv вручную; данные workspace не затрагиваются."
     }
 } else {
     if ($selection.Selector) {
@@ -251,21 +260,30 @@ $localVersion = Invoke-Native $venvPython @("-c", "import sys; print(sys.version
 Assert-NativeSuccess $localVersion "Проверка локального Python"
 if (-not $localVersion.Output.Count) { throw "Локальный Python не вернул номер версии." }
 $pythonVersion = [version]$localVersion.Output[0]
-if ($pythonVersion -lt [version]"3.10") {
-    throw "Локальная .venv использует Python $pythonVersion. Пересоздайте её вручную с Python 3.10 или новее."
+if ($pythonVersion -lt [version]"3.12" -or $pythonVersion -ge [version]"3.13") {
+    throw "Локальная .venv использует Python $pythonVersion, требуется Python 3.12.x."
 }
 Write-Host "OK: локальная .venv использует Python $pythonVersion ($venvPython)"
 
-$result = Invoke-Native $venvPython @("-m", "pip", "install", "--upgrade", "pip")
-Assert-NativeSuccess $result "Обновление pip в .venv"
-$result = Invoke-Native $venvPython @("-m", "pip", "install", "-r", "requirements.txt")
-Assert-NativeSuccess $result "Установка Python-зависимостей в .venv"
+$importsCheck = Invoke-Native $venvPython @("-c", "import faster_whisper, PIL, numpy, psutil, jsonschema")
+$consistencyCheck = Invoke-Native $venvPython @("-m", "pip", "check")
+if ($importsCheck.ExitCode -ne 0 -or $consistencyCheck.ExitCode -ne 0) {
+    $result = Invoke-Native $venvPython @("-m", "pip", "install", "-r", "requirements.txt")
+    Assert-NativeSuccess $result "Установка Python-зависимостей в .venv"
+} else {
+    Write-Host "OK: Python-зависимости уже установлены и согласованы"
+}
 $result = Invoke-Python @($venvPython) @("-c", "import faster_whisper, PIL, numpy, psutil, jsonschema; print('Импорты faster_whisper, PIL, numpy, psutil, jsonschema: OK')")
 Assert-NativeSuccess $result "Проверка Python-зависимостей"
 $result.Output | ForEach-Object { Write-Host $_ }
-$result = Invoke-Python @($venvPython) @("-c", "from faster_whisper import download_model; print(download_model('small'))")
-Assert-NativeSuccess $result "Загрузка модели faster-whisper small для CPU"
-$result.Output | ForEach-Object { Write-Host $_ }
+$modelCache = Join-Path $env:USERPROFILE ".cache\huggingface\hub\models--Systran--faster-whisper-small"
+if (Test-Path -LiteralPath $modelCache) {
+    Write-Host "OK: faster-whisper small уже есть в локальном кэше"
+} else {
+    $result = Invoke-Python @($venvPython) @("-c", "from faster_whisper import download_model; print(download_model('small'))")
+    Assert-NativeSuccess $result "Загрузка модели faster-whisper small для CPU"
+    $result.Output | ForEach-Object { Write-Host $_ }
+}
 
 foreach ($dir in @("workspace", "workspace/jobs", "workspace/brands", "workspace/assets", "runtime", "config")) {
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -288,13 +306,17 @@ if (-not (Test-Path -LiteralPath (Join-Path $remotion "package.json"))) {
     Assert-NativeSuccess $result "Создание Remotion-проекта через kit.py new"
     $result.Output | ForEach-Object { Write-Host $_ }
 }
-# Always run npm install once: this also repairs an interrupted or incomplete node_modules folder.
-Push-Location $remotion
-try {
-    $result = Invoke-Native $npmCmd @("install")
-    Assert-NativeSuccess $result "Проверка/установка закреплённых npm-зависимостей Remotion"
-    $result.Output | ForEach-Object { Write-Host $_ }
-} finally { Pop-Location }
+$remotionCli = Join-Path $remotion "node_modules\.bin\remotion.cmd"
+if (-not (Test-Path -LiteralPath $remotionCli)) {
+    Push-Location $remotion
+    try {
+        $result = Invoke-Native $npmCmd @("ci", "--no-audit", "--no-fund")
+        Assert-NativeSuccess $result "Установка закреплённых npm-зависимостей Remotion"
+        $result.Output | ForEach-Object { Write-Host $_ }
+    } finally { Pop-Location }
+} else {
+    Write-Host "OK: Remotion npm-пакеты уже установлены"
+}
 Push-Location $remotion
 try {
     $result = Invoke-Native $npmCmd @("run", "typecheck")
@@ -303,7 +325,7 @@ try {
 } finally { Pop-Location }
 Push-Location $remotion
 try {
-    $remotionCmd = Join-Path $remotion "node_modules\.bin\remotion.cmd"
+    $remotionCmd = $remotionCli
     $result = Invoke-Native $remotionCmd @("browser", "ensure", "--browser=chrome")
     if ($result.ExitCode -ne 0) {
         Write-Warning "Remotion browser ensure вернула код $($result.ExitCode): $($result.Output -join [Environment]::NewLine)"

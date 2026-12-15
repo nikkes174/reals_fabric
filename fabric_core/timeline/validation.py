@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .models import PROJECT_ENGINES, PROJECT_MODES, project_file, scene_engine
+from ..presets import get_preset, validate_preset
 
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 XFADES = {"fade", "wipeleft", "wiperight", "slideleft", "slideright", "circleopen", "circleclose", "rectcrop",
@@ -23,6 +24,11 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
     mode = data.get("mode", "auto")
     if mode not in PROJECT_MODES:
         raise ValueError(f"Неподдерживаемый режим производства: {mode}")
+    creative_preset = None
+    if "creative_preset" in data:
+        data["creative_preset"] = validate_preset(data["creative_preset"])
+        if data["creative_preset"]:
+            creative_preset = get_preset(data["creative_preset"])
     width, height = data.get("width"), data.get("height")
     if (not isinstance(width, int) or isinstance(width, bool) or not isinstance(height, int) or isinstance(height, bool)
             or width < 2 or height < 2 or width % 2 or height % 2):
@@ -118,6 +124,11 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
             raise ValueError(f"Переход #{index + 1}: duration_frames должен быть положительным числом кадров")
         if name not in XFADES:
             raise ValueError(f"Переход #{index + 1}: неизвестный FFmpeg xfade {name!r}")
+        if creative_preset:
+            maximum = creative_preset["guardrails"]["transition_frames_max"]
+            if frames > maximum:
+                raise ValueError(f"Переход {pair[0]}→{pair[1]} превышает лимит профиля {data['creative_preset']}: "
+                                 f"{frames} кадров вместо не более {maximum}")
         assets = transition.get("assets", [])
         if not isinstance(assets, list) or any(not isinstance(value, str) for value in assets):
             raise ValueError(f"Переход #{index + 1}: assets должен быть списком относительных путей")
@@ -209,6 +220,8 @@ def validate_timeline(root: Path, data: dict[str, Any]) -> dict[str, Any]:
             if (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)
                     or not minimum <= value <= maximum):
                 raise ValueError(f"audio_ducking.{field} должен быть от {minimum} до {maximum}")
+    elif creative_preset and creative_preset["guardrails"].get("voice_priority") and {"voice", "music"} <= audio_roles:
+        raise ValueError(f"Профиль {data['creative_preset']} требует audio_ducking при совместных дорожках voice и music")
     data["audio_ducking"] = ducking
     data["scene_audio"] = scene_audio
 

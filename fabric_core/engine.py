@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .config import ROOT, engine_settings, load_config
 from .jobs import engine_edit, job_dir, read_job, set_status, stage_inputs
+from .presets import get_preset
 
 SCRIPTS = ROOT / "plugins" / "it-reelsmaker" / "skills" / "it-reelsmaker" / "scripts"
 LOCAL_FFMPEG_BIN = ROOT / "runtime" / "tools" / "ffmpeg" / "bin"
@@ -94,7 +95,7 @@ def doctor() -> int:
     result = subprocess.run([sys.executable, str(SCRIPTS / "doctor.py"), "--remotion", str(config["remotion_project"])],
                             cwd=project, text=True, encoding="utf-8", errors="replace")
     checks = {
-        "Python 3.10+": sys.version_info >= (3, 10),
+        "Python 3.12": sys.version_info[:2] == (3, 12),
         "faster-whisper": __import__("importlib.util", fromlist=["find_spec"]).find_spec("faster_whisper") is not None,
         "Remotion project": (config["remotion_project"] / "package.json").is_file(),
     }
@@ -204,9 +205,16 @@ def plan(job_id: str) -> None:
     style_map = {"premium": ("marker", "minimal", "calm", "expert-clip"),
                  "dynamic": ("marker", "active", "punchy", "entertaining"),
                  "advertising": ("Brand", "moderate", "feature", "ad")}
-    engine_style, intensity, tone, profile = style_map[job["style"]]
+    if job.get("creative_preset"):
+        selected_preset = get_preset(job["creative_preset"])
+        reelkit = selected_preset["reelkit"]
+        engine_style, intensity, tone, profile = (reelkit[key] for key in ("style", "intensity", "scene_tone", "profile"))
+        subtitle_style = reelkit["subtitles"]
+    else:
+        engine_style, intensity, tone, profile = style_map[job["style"]]
+        subtitle_style = "typewriter" if job["style"] == "premium" else "accent"
     script(SCRIPTS / "reelcfg.py", ["save", str(edit), "--set", f"style={engine_style}", f"intensity={intensity}",
-           f"scene_tone={tone}", f"profile={profile}", "subtitles=typewriter" if job["style"] == "premium" else "subtitles=accent",
+           f"scene_tone={tone}", f"profile={profile}", f"subtitles={subtitle_style}",
            "workflow=standard"], project, path / "work" / "render.log", path)
     if job.get("brand"):
         script(SCRIPTS / "brand.py", ["use", job["brand"], "--edit", str(edit)], project, path / "work" / "render.log", path)
@@ -222,7 +230,8 @@ def plan(job_id: str) -> None:
                                     "transcript": str((edit / "transcripts" / f"{voice.stem}.json").relative_to(project)),
                                     "contact_frames": [str(p.relative_to(project)) for video in original_videos
                                                        for p in sorted((edit / "frames" / video.stem).glob("*.jpg"))],
-                                    "style": job["style"], "approval_mode": job["approval_mode"]},
+                                    "style": job["style"], "creative_preset": job.get("creative_preset"),
+                                    "approval_mode": job["approval_mode"]},
                                    ensure_ascii=False, indent=2), encoding="utf-8")
     set_status(path, "awaiting_approval" if job["approval_mode"] == "manual" else "planning")
     print(f"Черновик структуры движка: {edit / 'cut.json'}. Замените временные picture shots смысловыми фрагментами по транскрипту и контактным листам.")
